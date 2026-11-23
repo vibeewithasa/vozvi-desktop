@@ -33,3 +33,6 @@ Thumbs.db
 .DS_Store
 # TypeScript incremental build info
 *.tsbuildinfo
+
+*.p12
+.pnpm-store/

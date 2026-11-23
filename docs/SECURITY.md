@@ -19,7 +19,7 @@ Acceptance criteria for a future fix. All must hold:
 5. The development experience (`tauri dev` with HMR) works.
 6. Relevant tests or a reproducible smoke verification are documented, including a click-through of the language buttons.
 
-A CSP fix is required before any public release.
+This is a **release-blocking** security concern: a CSP fix is required before any public release.
 
 ## Data and trust boundaries
 
