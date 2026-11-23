@@ -1,0 +1,36 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+main {
+  padding: 2rem;
+}
+
+.language-picker {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.language-picker button {
+  padding: 0.4rem 0.9rem;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.language-picker button[aria-pressed="true"] {
+  font-weight: 600;
+  background: Highlight;
+  color: HighlightText;
+  border-color: Highlight;
+}
+
+.language-picker button:focus-visible {
+  outline: 3px solid Highlight;
+  outline-offset: 2px;
+}
