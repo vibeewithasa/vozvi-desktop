@@ -14,7 +14,8 @@ The remote backend lives in the sibling repository [vozvi-api](https://github.co
 | IPC demonstration | Rust command `app_info` returns the app name and version; the frontend shows it as the status line |
 | Localization | English (`en`) and Spanish (`es`) interface; first-launch language choice; runtime switching |
 | Preference storage | Only the interface locale, in WebView `localStorage` under `vozvi.ui.locale` |
-| Tests | Vitest (8 tests: localization behavior) and one Rust unit test |
+| Audio output devices (F1-01) | Native Core Audio enumeration of active playback endpoints, "System default" versus explicit device selection (in memory), manual refresh; see [AUDIO_DEVICES.md](AUDIO_DEVICES.md). Discovery only, no audio is captured |
+| Tests | Vitest (18 tests: localization and the device picker) and Rust unit tests (11, plus one ignored real-Windows test) |
 | CI | GitHub Actions on a Windows runner (`.github/workflows/ci.yml`) |
 
 Source layout:
@@ -26,7 +27,7 @@ There is no audio capture, speech-to-text, database, secret storage, AI connecto
 
 ## Approved but not implemented
 
-- WASAPI Loopback capture, device enumeration and selection.
+- WASAPI Loopback capture (F1-02). Device enumeration and selection exist (F1-01); automatic device-change recovery (F1-05) does not, and the selection is not persisted.
 - Local streaming speech-to-text (STT). Moonshine is a **candidate** pending comparative benchmarks; alternatives are also candidates. No engine is selected.
 - Local persistence with SQLite (`rusqlite`).
 - OS-native secret storage for user-provided credentials.

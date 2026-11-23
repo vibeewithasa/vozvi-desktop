@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { OutputDevicePicker } from "./audio/OutputDevicePicker";
 import { LanguagePicker, useLocale } from "./i18n";
 import { MESSAGES } from "./i18n/translations";
 
@@ -45,6 +46,7 @@ export default function App() {
     <main>
       <h1>Vozvi</h1>
       <StatusLine />
+      <OutputDevicePicker />
       <LanguagePicker />
     </main>
   );

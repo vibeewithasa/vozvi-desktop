@@ -30,6 +30,10 @@ This is a **release-blocking** security concern: a CSP fix is required before an
 - **Credentials.** User-provided API keys are planned to live in OS-native secure storage (Windows Credential Manager or equivalent), never in `localStorage`, plain files or source control. Not implemented.
 - **Authentication and authorization.** Not implemented. Planned assumptions: identity is verified by the backend through WorkOS AuthKit, subject to verifying the native-client flow; the desktop treats backend responses as untrusted input and validates them.
 
+## Audio device discovery (F1-01)
+
+The device picker only lists playback endpoints and validates a selection. It does not capture microphone or output audio, store or upload audio, download models, call AI providers or read user documents. The only Tauri commands added are `list_output_devices` and `validate_device_selection`; the capability remains `core:default`. Device names come from drivers and are treated as untrusted text (rendered as text only).
+
 ## Untrusted content
 
 Transcripts, web content, documents and AI responses are untrusted input. Render them as text, never as HTML (the code base must avoid `dangerouslySetInnerHTML`), validate IPC arguments in Rust, and never let model output trigger commands, file access or network calls without explicit user action.

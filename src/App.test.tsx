@@ -3,7 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(() => Promise.resolve({ name: "Vozvi", version: "0.1.0" })),
+  invoke: vi.fn((command: string) =>
+    Promise.resolve(
+      command === "list_output_devices"
+        ? { devices: [], defaultId: null, communicationsId: null }
+        : { name: "Vozvi", version: "0.1.0" },
+    ),
+  ),
 }));
 
 import { invoke } from "@tauri-apps/api/core";
@@ -38,7 +44,7 @@ describe("first launch", () => {
   it("selects English and persists it", async () => {
     mount();
     await userEvent.click(screen.getByRole("button", { name: "English" }));
-    expect((await screen.findByRole("status")).textContent).toBe("Application ready: Vozvi v0.1.0");
+    expect((await screen.findByText(/Application ready|Aplicación lista/)).textContent).toBe("Application ready: Vozvi v0.1.0");
     expect(document.documentElement.lang).toBe("en");
     expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("en");
   });
@@ -46,7 +52,7 @@ describe("first launch", () => {
   it("selects Spanish and persists it", async () => {
     mount();
     await userEvent.click(screen.getByRole("button", { name: "Español" }));
-    expect((await screen.findByRole("status")).textContent).toBe("Aplicación lista: Vozvi v0.1.0");
+    expect((await screen.findByText(/Application ready|Aplicación lista/)).textContent).toBe("Aplicación lista: Vozvi v0.1.0");
     expect(document.documentElement.lang).toBe("es");
     expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("es");
   });
@@ -56,7 +62,7 @@ describe("persistence", () => {
   it("skips the selection screen after a remount", async () => {
     window.localStorage.setItem(LOCALE_STORAGE_KEY, "es");
     mount();
-    expect((await screen.findByRole("status")).textContent).toContain("Aplicación lista");
+    expect((await screen.findByText(/Application ready|Aplicación lista/)).textContent).toContain("Aplicación lista");
     expect(document.documentElement.lang).toBe("es");
   });
 
@@ -81,7 +87,8 @@ describe("switching and accessibility", () => {
     expect(english.getAttribute("aria-pressed")).toBe("true");
     expect(spanish.getAttribute("aria-pressed")).toBe("false");
 
-    await user.tab();
+    // Tab order: the audio-output section comes first, then the language group.
+    english.focus();
     expect(document.activeElement).toBe(english);
     await user.tab();
     expect(document.activeElement).toBe(spanish);

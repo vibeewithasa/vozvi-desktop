@@ -1,0 +1,116 @@
+import { useEffect, useState } from "react";
+import { useLocale } from "../i18n";
+import {
+  listOutputDevices,
+  validateDeviceSelection,
+  type DeviceSelection,
+  type OutputDeviceList,
+} from "./outputDevices";
+
+type Load =
+  | { state: "loading" }
+  | { state: "ready"; list: OutputDeviceList }
+  | { state: "error" };
+
+const SYSTEM_DEFAULT: DeviceSelection = { kind: "systemDefault" };
+
+/** Output-device discovery and selection only. Nothing is captured. */
+export function OutputDevicePicker() {
+  const { t } = useLocale();
+  const [load, setLoad] = useState<Load>({ state: "loading" });
+  const [selection, setSelection] = useState<DeviceSelection>(SYSTEM_DEFAULT);
+  const [selectionLost, setSelectionLost] = useState(false);
+  // Initial load. The default selection needs no validation.
+  useEffect(() => {
+    let cancelled = false;
+    listOutputDevices()
+      .then((list) => !cancelled && setLoad({ state: "ready", list }))
+      .catch(() => !cancelled && setLoad({ state: "error" }));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refresh = async () => {
+    setLoad({ state: "loading" });
+    try {
+      const list = await listOutputDevices();
+      if (selection.kind === "endpoint") {
+        const status = await validateDeviceSelection(selection);
+        if (status === "endpointUnavailable") {
+          setSelection(SYSTEM_DEFAULT);
+          setSelectionLost(true);
+        }
+      }
+      setLoad({ state: "ready", list });
+    } catch {
+      setLoad({ state: "error" });
+    }
+  };
+  const choose = (next: DeviceSelection) => {
+    setSelection(next);
+    setSelectionLost(false);
+  };
+
+  const list = load.state === "ready" ? load.list : null;
+  const byId = (id: string | null) =>
+    list?.devices.find((d) => d.id === id)?.name ?? null;
+  const defaultName = byId(list?.defaultId ?? null);
+  const callsName = byId(list?.communicationsId ?? null);
+  const callsDiffers =
+    list?.communicationsId != null && list.communicationsId !== list.defaultId;
+
+  return (
+    <section aria-labelledby="audio-output-heading" className="audio-output">
+      <h2 id="audio-output-heading">{t("audioOutputHeading")}</h2>
+      <p>{t("audioOutputHint")}</p>
+
+      {load.state === "loading" && <p role="status">{t("devicesLoading")}</p>}
+      {load.state === "error" && <p role="alert">{t("devicesError")}</p>}
+      {selectionLost && <p role="status">{t("selectionUnavailable")}</p>}
+      {list && list.devices.length === 0 && (
+        <p role="status">{t("devicesEmpty")}</p>
+      )}
+
+      {list && list.devices.length > 0 && (
+        <fieldset aria-labelledby="audio-output-heading">
+          <label>
+            <input
+              type="radio"
+              name="output-device"
+              checked={selection.kind === "systemDefault"}
+              onChange={() => choose(SYSTEM_DEFAULT)}
+            />{" "}
+            {t("systemDefaultOption")}
+            {" — "}
+            {defaultName
+              ? t("systemDefaultCurrent", { name: defaultName })
+              : t("systemDefaultNone")}
+          </label>
+          {list.devices.map((device) => (
+            <label key={device.id}>
+              <input
+                type="radio"
+                name="output-device"
+                checked={
+                  selection.kind === "endpoint" && selection.id === device.id
+                }
+                onChange={() => choose({ kind: "endpoint", id: device.id })}
+              />{" "}
+              {device.name}
+              {device.isDefault ? ` (${t("windowsDefaultBadge")})` : ""}
+            </label>
+          ))}
+        </fieldset>
+      )}
+
+      {callsDiffers && callsName && (
+        <p>{t("callsDeviceDiffers", { name: callsName })}</p>
+      )}
+
+      <button type="button" onClick={() => void refresh()}>
+        {t("refreshDevices")}
+      </button>
+    </section>
+  );
+}
