@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 mod audio_devices;
+mod loopback;
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct AppInfo {
@@ -38,18 +39,66 @@ async fn validate_device_selection(
     Ok(audio_devices::check_selection(&list, &selection))
 }
 
+type Capture = std::sync::Arc<loopback::CaptureController>;
+
+/// Starts the diagnostic loopback capture. Only an explicit user action calls this.
+/// Never falls back to another device; fails if a capture is already running.
+#[tauri::command]
+async fn start_capture(
+    capture: tauri::State<'_, Capture>,
+    selection: audio_devices::DeviceSelection,
+) -> Result<loopback::CaptureStatus, loopback::CaptureError> {
+    let capture = Capture::clone(&capture);
+    tauri::async_runtime::spawn_blocking(move || capture.start(selection))
+        .await
+        .map_err(|e| {
+            loopback::CaptureError::new(
+                loopback::ErrorCode::StartFailed,
+                format!("capture task failed: {e}"),
+            )
+        })?
+}
+
+/// Stops the capture and releases native resources. Safe to call at any time.
+#[tauri::command]
+async fn stop_capture(
+    capture: tauri::State<'_, Capture>,
+) -> Result<loopback::CaptureStatus, String> {
+    let capture = Capture::clone(&capture);
+    tauri::async_runtime::spawn_blocking(move || capture.stop())
+        .await
+        .map_err(|e| format!("capture task failed: {e}"))
+}
+
+/// Bounded counters and a coarse level; never audio.
+#[tauri::command]
+fn capture_status(capture: tauri::State<'_, Capture>) -> loopback::CaptureStatus {
+    capture.status()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let capture: Capture = std::sync::Arc::new(loopback::system_controller());
     tauri::Builder::default()
+        .manage(capture)
         .invoke_handler(tauri::generate_handler![
             app_info,
             list_output_devices,
-            validate_device_selection
+            validate_device_selection,
+            start_capture,
+            stop_capture,
+            capture_status
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // Never leave a capture worker behind when the app closes.
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                app.state::<Capture>().stop();
+            }
+        });
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

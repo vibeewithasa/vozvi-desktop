@@ -12,7 +12,7 @@ Vozvi desktop application: interview assistance through output-audio capture, lo
 
 ## Status
 
-Foundation (F0) is complete and F1-01 adds Windows audio **output device discovery and selection** (see [docs/AUDIO_DEVICES.md](docs/AUDIO_DEVICES.md)) next to the English/Spanish localization baseline. A single "Vozvi" window queries the Rust backend (`app_info`) and lists playback devices. There is no audio capture (F1-02), STT, SQLite, AI connectors or authentication.
+Foundation (F0) is complete and F1-01 adds Windows audio **output device discovery and selection** and F1-02 a **diagnostic WASAPI Loopback capture** with explicit start/stop (see [docs/AUDIO_DEVICES.md](docs/AUDIO_DEVICES.md)) next to the English/Spanish localization baseline. A single "Vozvi" window queries the Rust backend (`app_info`) and lists playback devices. The capture only reports counters: audio is never stored, uploaded or sent to the UI, and there is no STT, SQLite, AI connector or authentication. F1-03 to F1-06 are not implemented.
 
 ## Localization
 

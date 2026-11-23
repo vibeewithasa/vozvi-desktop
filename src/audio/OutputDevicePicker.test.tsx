@@ -1,4 +1,5 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,7 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { LocaleProvider } from "../i18n";
 import { LOCALE_STORAGE_KEY } from "../i18n/storage";
 import { OutputDevicePicker } from "./OutputDevicePicker";
-import type { OutputDeviceList, SelectionStatus } from "./outputDevices";
+import type { DeviceSelection, OutputDeviceList, SelectionStatus } from "./outputDevices";
 
 const list = (overrides: Partial<OutputDeviceList> = {}): OutputDeviceList => ({
   devices: [
@@ -36,11 +37,18 @@ function backend(b: Partial<Backend> = {}) {
   );
 }
 
-function mount(locale: "en" | "es" = "en") {
+function Harness({ disabled = false }: { disabled?: boolean }) {
+  const [selection, setSelection] = useState<DeviceSelection>({ kind: "systemDefault" });
+  return (
+    <OutputDevicePicker selection={selection} onSelectionChange={setSelection} disabled={disabled} />
+  );
+}
+
+function mount(locale: "en" | "es" = "en", disabled = false) {
   window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
   return render(
     <LocaleProvider>
-      <OutputDevicePicker />
+      <Harness disabled={disabled} />
     </LocaleProvider>,
   );
 }
@@ -184,6 +192,14 @@ describe("OutputDevicePicker", () => {
     mount();
     expect(await screen.findByText(/Select the output your meeting app actually plays through/)).toBeTruthy();
   });
+  it("locks the choice and refresh while a capture is running", async () => {
+    backend();
+    mount("en", true);
+    const headset = (await radio("Headset")) as HTMLInputElement;
+    expect(headset.matches(":disabled")).toBe(true); // disabled through the fieldset
+    expect((screen.getByRole("button", { name: "Refresh devices" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("renders in Spanish", async () => {
     backend();
     mount("es");
