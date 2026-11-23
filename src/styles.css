@@ -7,10 +7,25 @@ main {
   padding: 2rem;
 }
 
+.app-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.app-header h1 {
+  margin: 0;
+}
+
 .language-picker {
   display: flex;
   gap: 0.5rem;
-  margin-top: 1rem;
+}
+
+.audio-output label {
+  overflow-wrap: anywhere;
 }
 
 .language-picker button {
@@ -31,6 +46,28 @@ main {
 }
 
 .language-picker button:focus-visible {
+  outline: 3px solid Highlight;
+  outline-offset: 2px;
+}
+.audio-output fieldset {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.75rem 0;
+  padding: 0.75rem;
+}
+
+.audio-output button {
+  padding: 0.4rem 0.9rem;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.audio-output input:focus-visible,
+.audio-output button:focus-visible {
   outline: 3px solid Highlight;
   outline-offset: 2px;
 }

@@ -12,7 +12,7 @@ Vozvi desktop application: interview assistance through output-audio capture, lo
 
 ## Status
 
-Foundation phase (F0): compilable scaffold with an English/Spanish localization baseline. A single "Vozvi" window shows a minimal screen that queries the Rust backend (`app_info` command). There is no audio capture, STT, SQLite, AI connectors or authentication.
+Foundation (F0) is complete and F1-01 adds Windows audio **output device discovery and selection** (see [docs/AUDIO_DEVICES.md](docs/AUDIO_DEVICES.md)) next to the English/Spanish localization baseline. A single "Vozvi" window queries the Rust backend (`app_info`) and lists playback devices. There is no audio capture (F1-02), STT, SQLite, AI connectors or authentication.
 
 ## Localization
 
@@ -53,7 +53,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks on a Windows runner for pul
 
 - [Architecture](docs/ARCHITECTURE.md): implemented versus planned, audio and privacy contract.
 - [Security](docs/SECURITY.md): known issues (including the CSP), data boundaries, acceptance criteria.
-- [Testing](docs/TESTING.md): commands, coverage, manual checklist.
+- [Audio devices](docs/AUDIO_DEVICES.md): output device discovery and selection (F1-01), contract and manual verification.: commands, coverage, manual checklist.
 - [Git workflow](docs/GIT_WORKFLOW.md): branch and PR policy, local safeguard, secret-review checklist.
 - [STT benchmark protocol](docs/STT_BENCHMARK.md): how local STT candidates will be compared (protocol only).
 - [Decisions](docs/DECISIONS/): architecture decision records.
