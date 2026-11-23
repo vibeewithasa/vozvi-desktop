@@ -1,0 +1,2 @@
+sample_id,status,language,part,scenario,accent,source_type,license_or_consent_ref,permitted_use,speaker_identifiable,duration_s,sample_rate_hz,sha256,reference_transcript_id,critical_terms,retention_deadline,deletion_status,notes
+TEMPLATE-ROW-NOT-A-SAMPLE,not_collected,,,,,,,,,,,,,,,,Placeholder row; replace when a real sample is collected

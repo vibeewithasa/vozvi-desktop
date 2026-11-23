@@ -55,6 +55,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks on a Windows runner for pul
 - [Security](docs/SECURITY.md): known issues (including the CSP), data boundaries, acceptance criteria.
 - [Testing](docs/TESTING.md): commands, coverage, manual checklist.
 - [Git workflow](docs/GIT_WORKFLOW.md): branch and PR policy, local safeguard, secret-review checklist.
+- [STT benchmark protocol](docs/STT_BENCHMARK.md): how local STT candidates will be compared (protocol only).
 - [Decisions](docs/DECISIONS/): architecture decision records.
 - Backend: [vozvi-api](https://github.com/vibeewithasa/vozvi-api).
 
