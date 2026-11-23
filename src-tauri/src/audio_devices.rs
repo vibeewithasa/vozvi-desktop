@@ -37,8 +37,13 @@ pub struct OutputDeviceList {
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum DeviceSelection {
+    /// Windows default for the `Console` role, resolved at capture start.
     SystemDefault,
-    Endpoint { id: String },
+    /// Windows default for the `Communications` role, resolved at capture start.
+    CommunicationsDefault,
+    Endpoint {
+        id: String,
+    },
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
@@ -48,6 +53,10 @@ pub enum SelectionStatus {
     SystemDefaultAvailable,
     /// System default selected but there is no usable default output right now.
     SystemDefaultUnavailable,
+    /// Communications default selected and Windows currently has one.
+    CommunicationsDefaultAvailable,
+    /// Communications default selected but there is no communications output right now.
+    CommunicationsDefaultUnavailable,
     /// The explicit endpoint is currently active.
     EndpointAvailable,
     /// The explicit endpoint is missing or inactive (unplugged, disabled, invalid ID).
@@ -99,6 +108,13 @@ pub fn check_selection(list: &OutputDeviceList, selection: &DeviceSelection) -> 
                 SelectionStatus::SystemDefaultUnavailable
             }
         }
+        DeviceSelection::CommunicationsDefault => {
+            if list.communications_id.is_some() {
+                SelectionStatus::CommunicationsDefaultAvailable
+            } else {
+                SelectionStatus::CommunicationsDefaultUnavailable
+            }
+        }
         DeviceSelection::Endpoint { id } => {
             if list.devices.iter().any(|d| d.id == *id) {
                 SelectionStatus::EndpointAvailable
@@ -113,6 +129,7 @@ pub fn check_selection(list: &OutputDeviceList, selection: &DeviceSelection) -> 
 mod native {
     use super::{OutputDeviceList, RawEndpoint, map_devices};
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Media::Audio::{
         DEVICE_STATE_ACTIVE, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eCommunications,
         eConsole, eRender,
@@ -123,16 +140,29 @@ mod native {
     };
 
     /// Balances a successful `CoInitializeEx` with `CoUninitialize`.
-    struct ComGuard(bool);
+    pub(crate) struct ComGuard(bool);
 
     impl ComGuard {
-        fn init() -> Self {
-            // SAFETY: plain COM initialization for the current (worker) thread.
-            // S_OK and S_FALSE both require a matching CoUninitialize; a failure such
-            // as RPC_E_CHANGED_MODE means the thread is already initialized and must
-            // not be uninitialized by us.
+        /// Initializes COM (multithreaded apartment) for the current thread.
+        ///
+        /// - `S_OK` / `S_FALSE`: this call took a COM reference; the guard releases it.
+        /// - `RPC_E_CHANGED_MODE`: the thread already runs in another apartment mode
+        ///   (for example a UI thread). COM is usable, but this call did not initialize
+        ///   anything, so the guard must not uninitialize it.
+        /// - Any other failure is a genuine initialization error and is returned.
+        pub(crate) fn init() -> Result<Self, String> {
+            // SAFETY: plain COM initialization for the current thread.
             let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            ComGuard(hr.is_ok())
+            if hr.is_ok() {
+                Ok(ComGuard(true))
+            } else if hr == RPC_E_CHANGED_MODE {
+                Ok(ComGuard(false))
+            } else {
+                Err(format!(
+                    "COM initialization failed: {}",
+                    windows::core::Error::from(hr)
+                ))
+            }
         }
     }
 
@@ -176,7 +206,7 @@ mod native {
     }
 
     pub fn list() -> Result<OutputDeviceList, String> {
-        let _com = ComGuard::init();
+        let _com = ComGuard::init()?;
         let run = || -> windows::core::Result<OutputDeviceList> {
             // SAFETY: COM is initialized for this thread by `_com`.
             let enumerator: IMMDeviceEnumerator =
@@ -323,6 +353,42 @@ mod tests {
         assert_eq!(a, DeviceSelection::SystemDefault);
         assert_eq!(b, DeviceSelection::Endpoint { id: "x".into() });
         assert!(serde_json::from_str::<DeviceSelection>(r#"{"kind":"other"}"#).is_err());
+    }
+
+    #[test]
+    fn communications_default_is_checked_independently_of_the_console_default() {
+        // Console and communications defaults are different endpoints.
+        assert_eq!(
+            check_selection(&sample(), &DeviceSelection::CommunicationsDefault),
+            SelectionStatus::CommunicationsDefaultAvailable
+        );
+        // Same endpoint for both roles.
+        let same = map_devices(vec![raw("a", "Speakers")], Some("a"), Some("a"));
+        assert_eq!(
+            check_selection(&same, &DeviceSelection::CommunicationsDefault),
+            SelectionStatus::CommunicationsDefaultAvailable
+        );
+        assert_eq!(same.default_id, same.communications_id);
+        // A console default but no communications default must not be substituted.
+        let no_comms = map_devices(vec![raw("a", "Speakers")], Some("a"), None);
+        assert_eq!(
+            check_selection(&no_comms, &DeviceSelection::CommunicationsDefault),
+            SelectionStatus::CommunicationsDefaultUnavailable
+        );
+        assert_eq!(
+            check_selection(&no_comms, &DeviceSelection::SystemDefault),
+            SelectionStatus::SystemDefaultAvailable
+        );
+    }
+
+    #[test]
+    fn communications_selection_round_trips_through_the_contract() {
+        let sel: DeviceSelection =
+            serde_json::from_str(r#"{"kind":"communicationsDefault"}"#).unwrap();
+        assert_eq!(sel, DeviceSelection::CommunicationsDefault);
+        let status =
+            serde_json::to_string(&SelectionStatus::CommunicationsDefaultUnavailable).unwrap();
+        assert_eq!(status, r#""communicationsDefaultUnavailable""#);
     }
 
     #[test]

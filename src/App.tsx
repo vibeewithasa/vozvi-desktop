@@ -44,10 +44,12 @@ export default function App() {
 
   return (
     <main>
-      <h1>Vozvi</h1>
+      <header className="app-header">
+        <h1>Vozvi</h1>
+        <LanguagePicker />
+      </header>
       <StatusLine />
       <OutputDevicePicker />
-      <LanguagePicker />
     </main>
   );
 }

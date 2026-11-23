@@ -29,7 +29,11 @@ const en = {
   devicesError: "Audio devices could not be listed. Try refreshing.",
   selectionUnavailable:
     "The selected device is no longer available. Using the system default.",
-  callsDeviceDiffers: "Windows uses a different device for calls: {name}.",
+  communicationsDefaultOption: "Windows communications default",
+  communicationsDefaultCurrent: "currently {name}",
+  communicationsDefaultNone: "no communications device available",
+  meetingAppHint:
+    "Meeting apps do not always use the Windows communications default. Select the output your meeting app actually plays through.",
 } as const;
 
 export type MessageKey = keyof typeof en;
@@ -56,7 +60,11 @@ const es: Messages = {
     "No se pudieron listar los dispositivos de audio. Intenta actualizar.",
   selectionUnavailable:
     "El dispositivo seleccionado ya no está disponible. Se usa el predeterminado del sistema.",
-  callsDeviceDiffers: "Windows usa otro dispositivo para llamadas: {name}.",
+  communicationsDefaultOption: "Predeterminado de comunicaciones de Windows",
+  communicationsDefaultCurrent: "actualmente {name}",
+  communicationsDefaultNone: "no hay dispositivo de comunicaciones disponible",
+  meetingAppHint:
+    "Las aplicaciones de reuniones no siempre usan el dispositivo de comunicaciones predeterminado de Windows. Selecciona la salida por la que reproduce tu aplicación de reuniones.",
 };
 
 export const MESSAGES: Record<Locale, Messages> = { en, es };

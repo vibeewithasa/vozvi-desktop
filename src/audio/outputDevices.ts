@@ -10,14 +10,21 @@ export type OutputDeviceList = {
   communicationsId: string | null;
 };
 
-/** In-memory choice. `systemDefault` is resolved only when capture starts. */
+/**
+ * In-memory choice. Both defaults are resolved only when capture starts and are
+ * never bound to an endpoint ID: `systemDefault` follows the Windows Console
+ * role, `communicationsDefault` follows the Communications role.
+ */
 export type DeviceSelection =
   | { kind: "systemDefault" }
+  | { kind: "communicationsDefault" }
   | { kind: "endpoint"; id: string };
 
 export type SelectionStatus =
   | "systemDefaultAvailable"
   | "systemDefaultUnavailable"
+  | "communicationsDefaultAvailable"
+  | "communicationsDefaultUnavailable"
   | "endpointAvailable"
   | "endpointUnavailable";
 

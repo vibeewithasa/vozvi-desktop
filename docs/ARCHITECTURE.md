@@ -14,8 +14,8 @@ The remote backend lives in the sibling repository [vozvi-api](https://github.co
 | IPC demonstration | Rust command `app_info` returns the app name and version; the frontend shows it as the status line |
 | Localization | English (`en`) and Spanish (`es`) interface; first-launch language choice; runtime switching |
 | Preference storage | Only the interface locale, in WebView `localStorage` under `vozvi.ui.locale` |
-| Audio output devices (F1-01) | Native Core Audio enumeration of active playback endpoints, "System default" versus explicit device selection (in memory), manual refresh; see [AUDIO_DEVICES.md](AUDIO_DEVICES.md). Discovery only, no audio is captured |
-| Tests | Vitest (18 tests: localization and the device picker) and Rust unit tests (11, plus one ignored real-Windows test) |
+| Audio output devices (F1-01) | Native Core Audio enumeration of active playback endpoints, "System default" (console), "Windows communications default" or explicit device selection (in memory), manual refresh; see [AUDIO_DEVICES.md](AUDIO_DEVICES.md). Discovery only, no audio is captured |
+| Tests | Vitest (21 tests: localization and the device picker) and Rust unit tests (13, plus one ignored real-Windows test) |
 | CI | GitHub Actions on a Windows runner (`.github/workflows/ci.yml`) |
 
 Source layout:

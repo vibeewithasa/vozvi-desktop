@@ -19,7 +19,7 @@ Run commands from the repository root in Windows PowerShell. Use `corepack pnpm`
 
 ## What is covered where
 
-**Automated in CI** (`.github/workflows/ci.yml`, Windows runner, pull requests to `main` and pushes to `main`): every command in the table above. The test suites are: Vitest, 18 tests (8 on localization: first launch, English, Spanish, persistence across remount, invalid stored value, runtime switching with the keyboard, localized error state, translation completeness) and 10 on the output-device picker; Rust, 11 unit tests (`app_info` and device mapping and selection logic; one more real-Windows test is ignored by default).
+**Automated in CI** (`.github/workflows/ci.yml`, Windows runner, pull requests to `main` and pushes to `main`): every command in the table above. The test suites are: Vitest, 21 tests (8 on localization: first launch, English, Spanish, persistence across remount, invalid stored value, runtime switching with the keyboard, localized error state, translation completeness) and 13 on the output-device picker; Rust, 13 unit tests (`app_info` and device mapping and selection logic; one more real-Windows test is ignored by default).
 
 **Local smoke test (manual, not in CI):** build the release binary and open `src-tauri/target/release/vozvi-desktop.exe`. During F0-03 and F0-04 this was also done with Windows UI Automation and real mouse clicks; that script is not committed, so there is no repeatable automated GUI test.
 

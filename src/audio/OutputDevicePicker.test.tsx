@@ -92,7 +92,7 @@ describe("OutputDevicePicker", () => {
     const headset = (await radio("Headset")) as HTMLInputElement;
     await userEvent.tab();
     expect(document.activeElement).toBe(systemDefault);
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}"); // communications, Speakers, Headset
     expect(document.activeElement).toBe(headset);
     expect(headset.checked).toBe(true);
   });
@@ -150,14 +150,40 @@ describe("OutputDevicePicker", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("notes when Windows uses a different device for calls", async () => {
+  it("offers the communications default separately from the console default", async () => {
     backend({ list: () => Promise.resolve(list({ communicationsId: "hs" })) });
     mount();
-    expect(
-      await screen.findByText("Windows uses a different device for calls: Headset."),
-    ).toBeTruthy();
+    const comms = (await radio(/Windows communications default/)) as HTMLInputElement;
+    expect(comms.closest("label")?.textContent).toContain("currently Headset");
+    expect(comms.disabled).toBe(false);
+    expect((await radio(/System default/)).closest("label")?.textContent).toContain(
+      "currently Speakers",
+    );
+    await userEvent.click(comms);
+    expect(comms.checked).toBe(true);
+    expect(((await radio(/System default/)) as HTMLInputElement).checked).toBe(false);
   });
 
+  it("shows the same device for both roles when they match", async () => {
+    backend();
+    mount();
+    const comms = await radio(/Windows communications default/);
+    expect(comms.closest("label")?.textContent).toContain("currently Speakers");
+  });
+
+  it("disables the communications option when Windows has none, without substituting", async () => {
+    backend({ list: () => Promise.resolve(list({ communicationsId: null })) });
+    mount();
+    const comms = (await radio(/Windows communications default/)) as HTMLInputElement;
+    expect(comms.disabled).toBe(true);
+    expect(comms.closest("label")?.textContent).toContain("no communications device available");
+  });
+
+  it("explains that the meeting app's real output must be selected", async () => {
+    backend();
+    mount();
+    expect(await screen.findByText(/Select the output your meeting app actually plays through/)).toBeTruthy();
+  });
   it("renders in Spanish", async () => {
     backend();
     mount("es");
@@ -165,5 +191,7 @@ describe("OutputDevicePicker", () => {
     expect(await radio(/Speakers \(Predeterminado de Windows\)/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Actualizar dispositivos" })).toBeTruthy();
     expect(screen.getByText(/No se está capturando audio/)).toBeTruthy();
+    expect(screen.getByText(/Las aplicaciones de reuniones no siempre usan/)).toBeTruthy();
+    expect(await radio(/Predeterminado de comunicaciones de Windows/)).toBeTruthy();
   });
 });

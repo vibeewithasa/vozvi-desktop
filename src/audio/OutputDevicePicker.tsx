@@ -56,9 +56,7 @@ export function OutputDevicePicker() {
   const byId = (id: string | null) =>
     list?.devices.find((d) => d.id === id)?.name ?? null;
   const defaultName = byId(list?.defaultId ?? null);
-  const callsName = byId(list?.communicationsId ?? null);
-  const callsDiffers =
-    list?.communicationsId != null && list.communicationsId !== list.defaultId;
+  const communicationsName = byId(list?.communicationsId ?? null);
 
   return (
     <section aria-labelledby="audio-output-heading" className="audio-output">
@@ -87,6 +85,20 @@ export function OutputDevicePicker() {
               ? t("systemDefaultCurrent", { name: defaultName })
               : t("systemDefaultNone")}
           </label>
+          <label>
+            <input
+              type="radio"
+              name="output-device"
+              disabled={communicationsName === null}
+              checked={selection.kind === "communicationsDefault"}
+              onChange={() => choose({ kind: "communicationsDefault" })}
+            />{" "}
+            {t("communicationsDefaultOption")}
+            {" — "}
+            {communicationsName
+              ? t("communicationsDefaultCurrent", { name: communicationsName })
+              : t("communicationsDefaultNone")}
+          </label>
           {list.devices.map((device) => (
             <label key={device.id}>
               <input
@@ -104,9 +116,7 @@ export function OutputDevicePicker() {
         </fieldset>
       )}
 
-      {callsDiffers && callsName && (
-        <p>{t("callsDeviceDiffers", { name: callsName })}</p>
-      )}
+      {list && list.devices.length > 0 && <p>{t("meetingAppHint")}</p>}
 
       <button type="button" onClick={() => void refresh()}>
         {t("refreshDevices")}

@@ -7,10 +7,25 @@ main {
   padding: 2rem;
 }
 
+.app-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.app-header h1 {
+  margin: 0;
+}
+
 .language-picker {
   display: flex;
   gap: 0.5rem;
-  margin-top: 1rem;
+}
+
+.audio-output label {
+  overflow-wrap: anywhere;
 }
 
 .language-picker button {
