@@ -16,7 +16,7 @@ The remote backend lives in the sibling repository [vozvi-api](https://github.co
 | Preference storage | Only the interface locale, in WebView `localStorage` under `vozvi.ui.locale` |
 | Audio output devices (F1-01) | Native Core Audio enumeration of active playback endpoints, "System default" (console), "Windows communications default" or explicit device selection (in memory), manual refresh; see [AUDIO_DEVICES.md](AUDIO_DEVICES.md). Discovery only, no audio is captured |
 | Loopback capture (F1-02) | Explicit start/stop of a native WASAPI Loopback capture on the selected output (shared mode, dedicated worker thread). Diagnostic only: counters and a coarse level, no audio leaves the native layer; see [AUDIO_DEVICES.md](AUDIO_DEVICES.md) |
-| Tests | Vitest (35 tests: localization, device picker, capture panel) and Rust unit tests (33, plus two ignored real-Windows tests) |
+| Tests | Vitest (36 tests: localization, device picker, capture panel) and Rust unit tests (42, plus two ignored real-Windows tests) |
 | CI | GitHub Actions on a Windows runner (`.github/workflows/ci.yml`) |
 
 Source layout:

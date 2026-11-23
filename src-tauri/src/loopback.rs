@@ -13,10 +13,10 @@
 use crate::audio_devices::DeviceSelection;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Sample layout of the endpoint mix, as reported by Windows.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,31 @@ pub struct StreamFormat {
     /// Bytes per frame (`nBlockAlign`).
     #[serde(skip)]
     pub block_align: u16,
+}
+
+impl StreamFormat {
+    /// Checks that the metadata is self-consistent before any byte is interpreted.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.sample_rate == 0 || self.channels == 0 || self.block_align == 0 {
+            return Err(
+                "the mix format has a zero sample rate, channel count or block size".into(),
+            );
+        }
+        let container_bytes = match self.sample_format {
+            SampleFormat::Float32 | SampleFormat::Pcm32 => Some(4),
+            SampleFormat::Pcm16 => Some(2),
+            SampleFormat::Pcm24 => Some(3),
+            SampleFormat::Unsupported => None,
+        };
+        if let Some(bytes) = container_bytes
+            && usize::from(self.block_align) != usize::from(self.channels) * bytes
+        {
+            return Err(
+                "the mix format block size does not match its channels and sample size".into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 /// What one captured buffer contributed. Contains no audio.
@@ -176,6 +201,8 @@ pub enum ErrorCode {
     EndpointUnavailable,
     StartFailed,
     CaptureFailed,
+    /// A previous worker has not released the device yet; a new capture cannot start.
+    ShutdownIncomplete,
     /// Only constructed on non-Windows builds, but part of the frontend contract.
     #[cfg_attr(windows, allow(dead_code))]
     UnsupportedPlatform,
@@ -222,153 +249,347 @@ pub trait CaptureSource: Send + 'static {
 
 type SourceFactory = dyn Fn(DeviceSelection) -> Box<dyn CaptureSource> + Send + Sync;
 
-struct Shared {
+/// Data of one capture session. A worker only ever writes to its own `Session`, so a
+/// stale worker can never overwrite the state of a newer session.
+struct Session {
+    data: Mutex<SessionData>,
+}
+
+struct SessionData {
     state: CaptureState,
     format: Option<StreamFormat>,
     error: Option<CaptureError>,
     acc: StatsAccumulator,
 }
 
-struct Running {
+impl Session {
+    fn new() -> Arc<Self> {
+        Arc::new(Session {
+            data: Mutex::new(SessionData {
+                state: CaptureState::Idle,
+                format: None,
+                error: None,
+                acc: StatsAccumulator::default(),
+            }),
+        })
+    }
+}
+
+/// Handle to a native worker. It is joined, never detached: the worker thread owns the
+/// COM objects and must be the one to release them.
+struct Worker {
     stop: Arc<AtomicBool>,
     join: JoinHandle<()>,
 }
 
-/// Owns at most one capture worker. Dropping it stops and joins the worker.
-pub struct CaptureController {
-    factory: Arc<SourceFactory>,
-    shared: Arc<Mutex<Shared>>,
-    running: Mutex<Option<Running>>,
+/// Lifecycle phase. Ownership of the worker moves between phases under the lock; long
+/// waits (readiness, joining) happen outside the lock.
+enum Phase {
+    Idle,
+    /// A worker was spawned and the stream is not ready yet.
+    Starting {
+        id: u64,
+        worker: Worker,
+    },
+    Active(Worker),
+    /// One caller owns the worker and is shutting it down.
+    Stopping,
+    /// Shutdown did not finish in time. The worker still owns native resources, so no new
+    /// capture may start until it ends. It is never detached or force-terminated.
+    Lingering(Worker),
 }
 
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+struct Inner {
+    phase: Phase,
+    session: Arc<Session>,
+    next_id: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Timeouts {
+    /// How long `start` waits for the stream to become ready.
+    start: Duration,
+    /// How long a shutdown waits for the worker to finish.
+    stop: Duration,
+}
+
+/// Owns at most one capture worker. Dropping it stops the worker (bounded wait).
+pub struct CaptureController {
+    factory: Arc<SourceFactory>,
+    inner: Mutex<Inner>,
+    changed: Condvar,
+    timeouts: Timeouts,
+}
 
 impl CaptureController {
     pub fn new(factory: Arc<SourceFactory>) -> Self {
+        Self::with_timeouts(factory, Duration::from_secs(10), Duration::from_secs(3))
+    }
+
+    fn with_timeouts(factory: Arc<SourceFactory>, start: Duration, stop: Duration) -> Self {
         Self {
             factory,
-            shared: Arc::new(Mutex::new(Shared::idle())),
-            running: Mutex::new(None),
+            inner: Mutex::new(Inner {
+                phase: Phase::Idle,
+                session: Session::new(),
+                next_id: 0,
+            }),
+            changed: Condvar::new(),
+            timeouts: Timeouts { start, stop },
         }
     }
 
     /// Starts a capture from the selection. Fails (without falling back to another
-    /// device) if one is already running or the selection cannot be resolved.
+    /// device) if one is already starting, running or still shutting down.
     pub fn start(&self, selection: DeviceSelection) -> Result<CaptureStatus, CaptureError> {
-        let mut running = lock(&self.running);
-        if let Some(r) = running.as_ref()
-            && !r.join.is_finished()
-        {
-            return Err(CaptureError::new(
-                ErrorCode::AlreadyRunning,
-                "a capture is already running",
-            ));
-        }
-        if let Some(finished) = running.take() {
-            let _ = finished.join.join();
-        }
+        let (id, rx) = {
+            let mut inner = lock(&self.inner);
+            reap_lingering(&mut inner);
+            reap_finished_active(&mut inner);
+            match inner.phase {
+                Phase::Idle => {}
+                Phase::Lingering(_) => return Err(shutdown_incomplete()),
+                _ => {
+                    return Err(CaptureError::new(
+                        ErrorCode::AlreadyRunning,
+                        "a capture is already starting, running or stopping",
+                    ));
+                }
+            }
+            inner.next_id += 1;
+            let id = inner.next_id;
+            let session = Session::new();
+            inner.session = Arc::clone(&session);
+            let stop = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = sync_channel::<Result<(), CaptureError>>(1);
+            let join = spawn_worker(
+                Arc::clone(&self.factory),
+                selection,
+                session,
+                Arc::clone(&stop),
+                tx,
+            )?;
+            inner.phase = Phase::Starting {
+                id,
+                worker: Worker { stop, join },
+            };
+            (id, rx)
+        };
 
-        *lock(&self.shared) = Shared::idle();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = sync_channel::<Result<(), CaptureError>>(1);
-        let ready_sent = Arc::new(AtomicBool::new(false));
-
-        let shared = Arc::clone(&self.shared);
-        let worker_stop = Arc::clone(&stop);
-        let factory = Arc::clone(&self.factory);
-        let join = std::thread::Builder::new()
-            .name("vozvi-loopback".into())
-            .spawn(move || {
-                let mut source = factory(selection);
-                let ready = |format: StreamFormat| {
-                    {
-                        let mut s = lock(&shared);
-                        s.state = CaptureState::Capturing;
-                        s.format = Some(format);
+        // The lock is not held while waiting, so `stop` is never blocked by initialization.
+        match rx.recv_timeout(self.timeouts.start) {
+            Ok(Ok(())) => {
+                let mut inner = lock(&self.inner);
+                match std::mem::replace(&mut inner.phase, Phase::Idle) {
+                    Phase::Starting {
+                        id: current,
+                        worker,
+                    } if current == id => {
+                        inner.phase = Phase::Active(worker);
+                        drop(inner);
+                        Ok(self.status())
                     }
-                    ready_sent.store(true, Ordering::SeqCst);
-                    let _ = tx.send(Ok(()));
-                };
-                let mut on_buffer = |b: BufferInfo| lock(&shared).acc.record(b);
-                let result = source.run(&worker_stop, &ready, &mut on_buffer);
-                let mut s = lock(&shared);
-                match result {
-                    Ok(()) => s.state = CaptureState::Idle,
-                    Err(e) => {
-                        if !ready_sent.load(Ordering::SeqCst) {
-                            let _ = tx.send(Err(e.clone()));
-                        }
-                        s.state = CaptureState::Error;
-                        s.error = Some(e);
+                    other => {
+                        // A concurrent stop took ownership while the stream was starting.
+                        inner.phase = other;
+                        Err(CaptureError::new(
+                            ErrorCode::StartFailed,
+                            "the capture was stopped while it was starting",
+                        ))
                     }
                 }
-            })
-            .map_err(|e| {
-                CaptureError::new(ErrorCode::StartFailed, format!("cannot spawn worker: {e}"))
-            })?;
-
-        match rx.recv_timeout(START_TIMEOUT) {
-            Ok(Ok(())) => {
-                *running = Some(Running { stop, join });
-                drop(running);
-                Ok(self.status())
             }
             Ok(Err(e)) => {
-                let _ = join.join();
-                *lock(&self.shared) = Shared::idle();
+                // The worker reported a failure and is exiting.
+                self.shutdown_starting(id);
                 Err(e)
             }
-            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {
-                stop.store(true, Ordering::SeqCst);
-                // The worker may be stuck in a driver call; keep the handle so Drop can still join it.
-                *running = Some(Running { stop, join });
-                Err(CaptureError::new(
-                    ErrorCode::StartFailed,
-                    "the capture did not start in time",
-                ))
+            Err(_) => {
+                let released = self.shutdown_starting(id);
+                Err(if released {
+                    CaptureError::new(ErrorCode::StartFailed, "the capture did not start in time")
+                } else {
+                    shutdown_incomplete()
+                })
             }
         }
     }
 
-    /// Stops the capture and releases the worker. Safe to call at any time, repeatedly.
+    /// Stops the capture and waits (bounded) for the worker to release native resources.
+    /// Safe to call at any time, repeatedly and concurrently. If the worker does not finish
+    /// in time the status reports `shutdownIncomplete` instead of claiming it is released.
     pub fn stop(&self) -> CaptureStatus {
-        if let Some(r) = lock(&self.running).take() {
-            r.stop.store(true, Ordering::SeqCst);
-            let _ = r.join.join();
-        }
-        *lock(&self.shared) = Shared::idle();
+        let worker = {
+            let mut inner = lock(&self.inner);
+            reap_lingering(&mut inner);
+            reap_finished_active(&mut inner);
+            match std::mem::replace(&mut inner.phase, Phase::Stopping) {
+                Phase::Idle => {
+                    inner.phase = Phase::Idle;
+                    drop(inner);
+                    return self.status();
+                }
+                Phase::Starting { worker, .. }
+                | Phase::Active(worker)
+                | Phase::Lingering(worker) => worker,
+                Phase::Stopping => {
+                    // Another caller is shutting the worker down: wait for its outcome.
+                    let _ = self
+                        .changed
+                        .wait_timeout_while(inner, self.timeouts.stop, |i| {
+                            matches!(i.phase, Phase::Stopping)
+                        })
+                        .unwrap_or_else(|e| e.into_inner());
+                    return self.status();
+                }
+            }
+        };
+        self.shutdown(worker);
         self.status()
     }
 
     /// Current state and bounded statistics. The reported level resets on every read.
     pub fn status(&self) -> CaptureStatus {
-        let mut s = lock(&self.shared);
+        let mut inner = lock(&self.inner);
+        reap_lingering(&mut inner);
+        let lingering = matches!(inner.phase, Phase::Lingering(_));
+        let mut data = lock(&inner.session.data);
+        let (state, error) = if lingering {
+            (CaptureState::Error, Some(shutdown_incomplete()))
+        } else {
+            (data.state, data.error.clone())
+        };
         CaptureStatus {
-            state: s.state,
-            format: s.format,
-            stats: s.acc.read(),
-            error: s.error.clone(),
+            state,
+            format: data.format,
+            stats: data.acc.read(),
+            error,
         }
+    }
+
+    /// Takes the starting worker (if `id` is still the current start) and shuts it down.
+    /// Returns whether native resources were released.
+    fn shutdown_starting(&self, id: u64) -> bool {
+        let worker = {
+            let mut inner = lock(&self.inner);
+            match std::mem::replace(&mut inner.phase, Phase::Stopping) {
+                Phase::Starting {
+                    id: current,
+                    worker,
+                } if current == id => worker,
+                other => {
+                    // A concurrent stop already owns the shutdown.
+                    inner.phase = other;
+                    return true;
+                }
+            }
+        };
+        self.shutdown(worker)
+    }
+
+    /// Signals the worker and waits up to the stop timeout. On success the controller returns
+    /// to idle with a fresh session; otherwise it stays in `Lingering`, still owning the handle.
+    fn shutdown(&self, worker: Worker) -> bool {
+        worker.stop.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + self.timeouts.stop;
+        while !worker.join.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let finished = worker.join.is_finished();
+        let mut inner = lock(&self.inner);
+        if finished {
+            let _ = worker.join.join();
+            inner.phase = Phase::Idle;
+            inner.session = Session::new();
+        } else {
+            inner.phase = Phase::Lingering(worker);
+        }
+        drop(inner);
+        self.changed.notify_all();
+        finished
     }
 }
 
 impl Drop for CaptureController {
     fn drop(&mut self) {
+        // Bounded: a worker stuck in a driver call cannot be joined safely. It is left to the
+        // process exit instead of being terminated unsafely.
         let _ = self.stop();
     }
 }
 
-impl Shared {
-    fn idle() -> Self {
-        Shared {
-            state: CaptureState::Idle,
-            format: None,
-            error: None,
-            acc: StatsAccumulator::default(),
-        }
+fn shutdown_incomplete() -> CaptureError {
+    CaptureError::new(
+        ErrorCode::ShutdownIncomplete,
+        "the previous capture has not released the audio device yet",
+    )
+}
+
+/// A lingering worker that has since finished is joined and forgotten.
+fn reap_lingering(inner: &mut Inner) {
+    if matches!(&inner.phase, Phase::Lingering(w) if w.join.is_finished())
+        && let Phase::Lingering(w) = std::mem::replace(&mut inner.phase, Phase::Idle)
+    {
+        let _ = w.join.join();
+        inner.session = Session::new();
     }
 }
 
+/// An active worker that ended on its own (device failure) is joined before a new start/stop.
+fn reap_finished_active(inner: &mut Inner) {
+    if matches!(&inner.phase, Phase::Active(w) if w.join.is_finished())
+        && let Phase::Active(w) = std::mem::replace(&mut inner.phase, Phase::Idle)
+    {
+        let _ = w.join.join();
+        inner.session = Session::new();
+    }
+}
+
+fn spawn_worker(
+    factory: Arc<SourceFactory>,
+    selection: DeviceSelection,
+    session: Arc<Session>,
+    stop: Arc<AtomicBool>,
+    tx: SyncSender<Result<(), CaptureError>>,
+) -> Result<JoinHandle<()>, CaptureError> {
+    std::thread::Builder::new()
+        .name("vozvi-loopback".into())
+        .spawn(move || {
+            let mut source = factory(selection);
+            let ready_sent = AtomicBool::new(false);
+            let ready = |format: StreamFormat| {
+                {
+                    let mut d = lock(&session.data);
+                    d.state = CaptureState::Capturing;
+                    d.format = Some(format);
+                }
+                ready_sent.store(true, Ordering::SeqCst);
+                let _ = tx.send(Ok(()));
+            };
+            let mut on_buffer = |b: BufferInfo| lock(&session.data).acc.record(b);
+            let result = source.run(&stop, &ready, &mut on_buffer);
+            let mut d = lock(&session.data);
+            match result {
+                Ok(()) => {
+                    d.state = CaptureState::Idle;
+                    if !ready_sent.load(Ordering::SeqCst) {
+                        let _ = tx.send(Err(CaptureError::new(
+                            ErrorCode::StartFailed,
+                            "the capture stopped before the stream was ready",
+                        )));
+                    }
+                }
+                Err(e) => {
+                    if !ready_sent.load(Ordering::SeqCst) {
+                        let _ = tx.send(Err(e.clone()));
+                    }
+                    d.state = CaptureState::Error;
+                    d.error = Some(e);
+                }
+            }
+        })
+        .map_err(|e| CaptureError::new(ErrorCode::StartFailed, format!("cannot spawn worker: {e}")))
+}
 /// A poisoned lock only means a worker panicked; the data is plain counters, so keep going.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -526,16 +747,24 @@ mod wasapi {
 
             let mix = client.GetMixFormat().map_err(start_error)?;
             let format = read_format(mix);
-            let init = client.Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_LOOPBACK,
-                BUFFER_DURATION_100NS,
-                0,
-                mix,
-                None,
-            );
+            // Never interpret bytes under metadata that is not self-consistent.
+            let checked = format.validate();
+            let init = checked.is_ok().then(|| {
+                client.Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    BUFFER_DURATION_100NS,
+                    0,
+                    mix,
+                    None,
+                )
+            });
+            // `mix` is CoTaskMem-allocated by GetMixFormat and freed exactly once, on this thread.
             CoTaskMemFree(Some(mix.cast()));
-            init.map_err(start_error)?;
+            checked.map_err(|e| CaptureError::new(ErrorCode::StartFailed, e))?;
+            if let Some(result) = init {
+                result.map_err(start_error)?;
+            }
 
             let capture: IAudioCaptureClient = client.GetService().map_err(start_error)?;
             client.Start().map_err(start_error)?;
@@ -545,6 +774,22 @@ mod wasapi {
             // Always release the stream, whatever ended the loop.
             let _ = client.Stop();
             result
+        }
+    }
+
+    /// Upper bound for one packet; a larger claimed size means corrupt metadata, not audio.
+    const MAX_PACKET_BYTES: usize = 16 * 1024 * 1024;
+
+    /// Releases an acquired packet exactly once when dropped (pairs with `GetBuffer`).
+    struct PacketGuard<'a> {
+        capture: &'a IAudioCaptureClient,
+        frames: u32,
+    }
+
+    impl Drop for PacketGuard<'_> {
+        fn drop(&mut self) {
+            // SAFETY: a packet was acquired with GetBuffer and not yet released.
+            let _ = unsafe { self.capture.ReleaseBuffer(self.frames) };
         }
     }
 
@@ -571,19 +816,25 @@ mod wasapi {
                 let mut flags = 0u32;
                 unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) }
                     .map_err(failed)?;
-                let bytes = if data.is_null() || flags & 0x2 != 0 {
-                    &[][..]
-                } else {
-                    // SAFETY: WASAPI guarantees `frames * nBlockAlign` readable bytes until ReleaseBuffer.
-                    unsafe {
-                        std::slice::from_raw_parts(
-                            data,
-                            frames as usize * usize::from(format.block_align),
-                        )
-                    }
-                };
-                on_buffer(analyze_buffer(format, bytes, frames, flags));
-                unsafe { capture.ReleaseBuffer(frames) }.map_err(failed)?;
+                {
+                    // From here the packet is always released, even on early return or panic.
+                    let _packet = PacketGuard { capture, frames };
+                    let size = (frames as usize).checked_mul(usize::from(format.block_align));
+                    let Some(size) = size.filter(|s| *s <= MAX_PACKET_BYTES) else {
+                        return Err(CaptureError::new(
+                            ErrorCode::CaptureFailed,
+                            "a packet had an implausible size",
+                        ));
+                    };
+                    let bytes = if data.is_null() || flags & 0x2 != 0 {
+                        &[][..]
+                    } else {
+                        // SAFETY: WASAPI guarantees `frames * nBlockAlign` readable bytes until
+                        // ReleaseBuffer; the slice is dropped before `_packet` releases it.
+                        unsafe { std::slice::from_raw_parts(data, size) }
+                    };
+                    on_buffer(analyze_buffer(format, bytes, frames, flags));
+                }
                 packet = unsafe { capture.GetNextPacketSize() }.map_err(failed)?;
             }
         }
@@ -675,6 +926,28 @@ mod tests {
         let info = analyze_buffer(&fmt(SampleFormat::Unsupported, 8), &[1; 8], 1, 0);
         assert_eq!(info.frames, 1);
         assert_eq!(info.peak, None);
+    }
+
+    #[test]
+    fn inconsistent_format_metadata_is_rejected() {
+        assert!(fmt(SampleFormat::Float32, 8).validate().is_ok());
+        assert!(
+            fmt(SampleFormat::Float32, 6).validate().is_err(),
+            "block size too small"
+        );
+        assert!(
+            fmt(SampleFormat::Pcm24, 8).validate().is_err(),
+            "24-bit stereo is 6 bytes"
+        );
+        assert!(fmt(SampleFormat::Pcm16, 0).validate().is_err());
+        let mut zero_rate = fmt(SampleFormat::Pcm16, 4);
+        zero_rate.sample_rate = 0;
+        assert!(zero_rate.validate().is_err());
+        let mut zero_ch = fmt(SampleFormat::Pcm16, 4);
+        zero_ch.channels = 0;
+        assert!(zero_ch.validate().is_err());
+        // Unsupported layouts only need a non-zero block size to count frames safely.
+        assert!(fmt(SampleFormat::Unsupported, 12).validate().is_ok());
     }
 
     #[test]
@@ -781,11 +1054,20 @@ mod tests {
         FailToStart(ErrorCode),
         /// Becomes ready, delivers one buffer, then fails.
         FailWhileRunning,
+        /// Blocks before becoming ready until `gate` is released. With `honor_stop` a stop
+        /// request ends it early; without it, it behaves like an unresponsive driver call that
+        /// ignores stop until released. `late_buffer` delivers one buffer right after the gate.
+        Gated {
+            gate: Arc<AtomicBool>,
+            honor_stop: bool,
+            late_buffer: bool,
+        },
     }
 
     struct Fake {
         behavior: Behavior,
         live: Arc<AtomicUsize>,
+        max_live: Arc<AtomicUsize>,
     }
 
     struct LiveGuard(Arc<AtomicUsize>);
@@ -805,8 +1087,25 @@ mod tests {
             if let Behavior::FailToStart(code) = &self.behavior {
                 return Err(CaptureError::new(*code, "simulated start failure"));
             }
-            self.live.fetch_add(1, Ordering::SeqCst);
+            let now = self.live.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_live.fetch_max(now, Ordering::SeqCst);
             let _guard = LiveGuard(Arc::clone(&self.live));
+            if let Behavior::Gated {
+                gate,
+                honor_stop,
+                late_buffer,
+            } = &self.behavior
+            {
+                while !gate.load(Ordering::SeqCst) {
+                    if *honor_stop && stop.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                if *late_buffer {
+                    on_buffer(buffer(7777, false, false, Some(0.9)));
+                }
+            }
             ready(fmt(SampleFormat::Float32, 8));
             if matches!(self.behavior, Behavior::FailWhileRunning) {
                 on_buffer(buffer(480, false, false, Some(0.5)));
@@ -832,10 +1131,58 @@ mod tests {
             Box::new(Fake {
                 behavior: behavior.clone(),
                 live: Arc::clone(&l),
+                max_live: Arc::new(AtomicUsize::new(0)),
             })
         }));
         (c, live)
     }
+
+    /// Controller whose n-th worker uses `behaviors[n]` (the last one repeats), with short
+    /// timeouts. Also returns the live-worker gauge and its high-water mark.
+    fn timed_controller(
+        behaviors: Vec<Behavior>,
+        start: Duration,
+        stop: Duration,
+    ) -> (Arc<CaptureController>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let live = Arc::new(AtomicUsize::new(0));
+        let max_live = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (l, m) = (Arc::clone(&live), Arc::clone(&max_live));
+        let c = CaptureController::with_timeouts(
+            Arc::new(move |_sel| {
+                let n = calls
+                    .fetch_add(1, Ordering::SeqCst)
+                    .min(behaviors.len() - 1);
+                Box::new(Fake {
+                    behavior: behaviors[n].clone(),
+                    live: Arc::clone(&l),
+                    max_live: Arc::clone(&m),
+                })
+            }),
+            start,
+            stop,
+        );
+        (Arc::new(c), live, max_live)
+    }
+
+    fn gated(honor_stop: bool, late_buffer: bool) -> (Behavior, Arc<AtomicBool>) {
+        let gate = Arc::new(AtomicBool::new(false));
+        (
+            Behavior::Gated {
+                gate: Arc::clone(&gate),
+                honor_stop,
+                late_buffer,
+            },
+            gate,
+        )
+    }
+
+    fn phase_is_starting(c: &CaptureController) -> bool {
+        matches!(lock(&c.inner).phase, Phase::Starting { .. })
+    }
+
+    const LONG: Duration = Duration::from_secs(5);
+    const SHORT: Duration = Duration::from_millis(120);
 
     fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
         for _ in 0..500 {
@@ -963,6 +1310,186 @@ mod tests {
         assert_eq!(live.load(Ordering::SeqCst), 0);
     }
 
+    // ---- concurrency and shutdown hardening (deterministic, no hardware) ----
+
+    #[test]
+    fn a_second_start_while_the_first_is_still_starting_is_rejected() {
+        let (b, gate) = gated(true, false);
+        let (c, live, max_live) = timed_controller(vec![b], LONG, LONG);
+        let first = {
+            let c = Arc::clone(&c);
+            std::thread::spawn(move || c.start(DeviceSelection::SystemDefault))
+        };
+        assert!(wait_until(|| phase_is_starting(&c)));
+        let err = c.start(DeviceSelection::SystemDefault).unwrap_err();
+        assert_eq!(err.code, ErrorCode::AlreadyRunning);
+        gate.store(true, Ordering::SeqCst);
+        assert_eq!(
+            first.join().unwrap().unwrap().state,
+            CaptureState::Capturing
+        );
+        assert_eq!(max_live.load(Ordering::SeqCst), 1, "never two workers");
+        c.stop();
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn stop_during_initialization_is_not_blocked_and_cancels_the_start() {
+        let (b, _gate) = gated(true, false);
+        let (c, live, _max) = timed_controller(vec![b], LONG, LONG);
+        let starter = {
+            let c = Arc::clone(&c);
+            std::thread::spawn(move || c.start(DeviceSelection::SystemDefault))
+        };
+        assert!(wait_until(|| phase_is_starting(&c)));
+        let began = Instant::now();
+        let status = c.stop();
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "stop must not wait for the start timeout"
+        );
+        assert_eq!(status.state, CaptureState::Idle);
+        let err = starter.join().unwrap().unwrap_err();
+        assert_eq!(err.code, ErrorCode::StartFailed);
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        assert_eq!(c.status().state, CaptureState::Idle);
+    }
+
+    #[test]
+    fn concurrent_starts_produce_exactly_one_capture() {
+        let (c, live, max_live) = timed_controller(vec![Behavior::Tick], LONG, LONG);
+        let results: Vec<_> = (0..8)
+            .map(|_| {
+                let c = Arc::clone(&c);
+                std::thread::spawn(move || c.start(DeviceSelection::SystemDefault))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(
+            results
+                .iter()
+                .filter_map(|r| r.as_ref().err())
+                .all(|e| e.code == ErrorCode::AlreadyRunning)
+        );
+        assert_eq!(max_live.load(Ordering::SeqCst), 1);
+        c.stop();
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn concurrent_stops_are_safe_and_all_report_idle() {
+        let (c, live, _max) = timed_controller(vec![Behavior::Tick], LONG, LONG);
+        c.start(DeviceSelection::SystemDefault).unwrap();
+        let states: Vec<_> = (0..8)
+            .map(|_| {
+                let c = Arc::clone(&c);
+                std::thread::spawn(move || c.stop().state)
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        assert!(states.iter().all(|s| *s == CaptureState::Idle));
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        assert_eq!(c.stop().state, CaptureState::Idle);
+    }
+
+    #[test]
+    fn start_timeout_with_an_unresponsive_worker_reports_incomplete_shutdown() {
+        let (b, gate) = gated(false, false);
+        let (c, live, _max) = timed_controller(vec![b, Behavior::Tick], SHORT, SHORT);
+        let err = c.start(DeviceSelection::SystemDefault).unwrap_err();
+        // The worker ignores stop, so resources are NOT released and that must be said.
+        assert_eq!(err.code, ErrorCode::ShutdownIncomplete);
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            1,
+            "the worker still owns the device"
+        );
+        let st = c.status();
+        assert_eq!(st.state, CaptureState::Error);
+        assert_eq!(
+            st.error.map(|e| e.code),
+            Some(ErrorCode::ShutdownIncomplete)
+        );
+        // No new capture may start while the old worker owns the resources.
+        assert_eq!(
+            c.start(DeviceSelection::SystemDefault).unwrap_err().code,
+            ErrorCode::ShutdownIncomplete
+        );
+        assert_eq!(
+            c.stop().state,
+            CaptureState::Error,
+            "stop cannot release a stuck worker"
+        );
+        // The driver finally returns: the worker ends, is reaped, and a new capture works.
+        gate.store(true, Ordering::SeqCst);
+        assert!(wait_until(|| live.load(Ordering::SeqCst) == 0));
+        let again = c.start(DeviceSelection::SystemDefault).unwrap();
+        assert_eq!(again.state, CaptureState::Capturing);
+        c.stop();
+    }
+
+    #[test]
+    fn a_stale_worker_cannot_write_into_a_newer_session() {
+        // Session 1 gets stuck, is told to stop, and then delivers a buffer after it was abandoned.
+        let (b, gate) = gated(false, true);
+        let (c, live, max_live) = timed_controller(vec![b, Behavior::Quiet], SHORT, SHORT);
+        assert!(c.start(DeviceSelection::SystemDefault).is_err());
+        gate.store(true, Ordering::SeqCst);
+        assert!(wait_until(|| live.load(Ordering::SeqCst) == 0));
+        c.start(DeviceSelection::SystemDefault).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let st = c.status();
+        assert_eq!(
+            st.stats.frames_captured, 0,
+            "stale frames must not appear in the new session"
+        );
+        assert_eq!(st.state, CaptureState::Capturing);
+        assert_eq!(
+            max_live.load(Ordering::SeqCst),
+            1,
+            "workers never overlapped"
+        );
+        c.stop();
+    }
+
+    #[test]
+    fn restart_after_clean_shutdown_gets_a_fresh_session() {
+        let (c, live, _max) = timed_controller(vec![Behavior::Tick], LONG, LONG);
+        c.start(DeviceSelection::SystemDefault).unwrap();
+        assert!(wait_until(|| c.status().stats.frames_captured > 0));
+        c.stop();
+        let second = c.start(DeviceSelection::SystemDefault).unwrap();
+        assert!(second.stats.frames_captured < 1_000_000);
+        c.stop();
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        assert_eq!(c.status().stats.frames_captured, 0);
+    }
+
+    #[test]
+    fn failure_after_ready_is_reported_and_cleaned_up_without_a_stop_call() {
+        let (c, live, _max) =
+            timed_controller(vec![Behavior::FailWhileRunning, Behavior::Tick], LONG, LONG);
+        c.start(DeviceSelection::SystemDefault).unwrap();
+        assert!(wait_until(|| c.status().state == CaptureState::Error));
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            0,
+            "resources released by the worker itself"
+        );
+        // The error stays visible until the user acts, and never reads as a healthy capture.
+        assert_eq!(c.status().state, CaptureState::Error);
+        // A new start reaps the finished worker.
+        assert_eq!(
+            c.start(DeviceSelection::SystemDefault).unwrap().state,
+            CaptureState::Capturing
+        );
+        c.stop();
+    }
     // ---- hardware-dependent (ignored by default) ----
 
     /// Real Windows loopback on the default output for about one second.

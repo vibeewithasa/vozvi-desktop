@@ -52,6 +52,8 @@ const en = {
   captureErrorAlready: "A capture is already running.",
   captureErrorStart: "Capture could not start. Try another output device.",
   captureErrorFailed: "Capture stopped unexpectedly. Start it again.",
+  captureErrorShutdown:
+    "The previous capture has not released the audio device yet. Wait a moment and try again.",
   captureErrorUnsupported: "Audio capture is only supported on Windows.",
 } as const;
 
@@ -102,6 +104,8 @@ const es: Messages = {
   captureErrorAlready: "Ya hay una captura en curso.",
   captureErrorStart: "No se pudo iniciar la captura. Prueba con otro dispositivo de salida.",
   captureErrorFailed: "La captura se detuvo inesperadamente. Vuelve a iniciarla.",
+  captureErrorShutdown:
+    "La captura anterior aún no ha liberado el dispositivo de audio. Espera un momento y vuelve a intentarlo.",
   captureErrorUnsupported: "La captura de audio solo es compatible con Windows.",
 };
 

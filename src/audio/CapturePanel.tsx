@@ -19,6 +19,7 @@ const ERROR_TEXT: Record<CaptureErrorCode, MessageKey> = {
   endpointUnavailable: "captureErrorEndpoint",
   startFailed: "captureErrorStart",
   captureFailed: "captureErrorFailed",
+  shutdownIncomplete: "captureErrorShutdown",
   unsupportedPlatform: "captureErrorUnsupported",
 };
 

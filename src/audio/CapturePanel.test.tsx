@@ -122,6 +122,7 @@ describe("CapturePanel", () => {
     ["endpointUnavailable", "The selected output device is not available."],
     ["alreadyRunning", "A capture is already running."],
     ["startFailed", "Capture could not start. Try another output device."],
+    ["shutdownIncomplete", "The previous capture has not released the audio device yet. Wait a moment and try again."],
     ["unsupportedPlatform", "Audio capture is only supported on Windows."],
   ])("shows a localized recoverable error for %s without activating", async (code, message) => {
     backend({ start_capture: () => { throw { code, detail: "x" }; } });

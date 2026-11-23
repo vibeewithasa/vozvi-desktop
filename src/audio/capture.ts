@@ -9,6 +9,7 @@ export type CaptureErrorCode =
   | "endpointUnavailable"
   | "startFailed"
   | "captureFailed"
+  | "shutdownIncomplete"
   | "unsupportedPlatform";
 
 export type StreamFormat = {
@@ -52,6 +53,7 @@ export function errorCodeOf(error: unknown): CaptureErrorCode {
     "endpointUnavailable",
     "startFailed",
     "captureFailed",
+    "shutdownIncomplete",
     "unsupportedPlatform",
   ];
   return known.includes(code as CaptureErrorCode)
