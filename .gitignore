@@ -1,0 +1,33 @@
+# Secretos y configuracion local
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+secrets/
+appsettings.*.local.json
+*.user
+
+# Artefactos de agentes
+.claude/settings.local.json
+.codex/
+graphify-out/
+.ponytail*
+
+# Builds y temporales
+node_modules/
+dist/
+build/
+target/
+bin/
+obj/
+coverage/
+*.log
+*.tmp
+.vs/
+.idea/
+.vscode/*
+!.vscode/extensions.json
+Thumbs.db
+.DS_Store
