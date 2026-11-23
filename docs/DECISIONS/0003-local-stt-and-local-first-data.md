@@ -9,9 +9,11 @@ Interview audio and personal context (CVs, profiles, transcripts) are sensitive.
 ## Decision
 
 - Run speech-to-text locally for Spanish and English.
-- Keep CVs, professional profiles, audio and transcripts on the user's machine by default, in local SQLite storage (`rusqlite`).
+- Process raw audio locally. Raw audio is **not persisted and not uploaded by default**. Transient buffers needed for processing are not long-term storage.
+- Keep CVs, professional profiles and transcripts on the user's machine by default. SQLite (`rusqlite`) is planned for suitable local application and personal-context data; which data is stored there, and for how long, is not decided.
+- Retention, deletion and storage policies (including whether any audio is ever kept, and only by explicit user choice) require later decisions and implementation. Nothing here claims that any persistence mechanism exists.
 - Store user-provided AI credentials in OS-native secure storage.
-- Connect to an external AI provider only after the user enables it. Then selected transcript text and authorized context may be sent to that provider; raw audio is not.
+- Connect to an external AI provider only after the user enables it. Then selected transcript text and authorized context may be sent to that provider; raw audio is not sent by default.
 - Moonshine is a **candidate** only. The final engine is chosen after comparative benchmarks on defined hardware profiles (activity F0-07 defines the protocol).
 
 ## Consequences

@@ -23,8 +23,8 @@ A CSP fix is required before any public release.
 
 ## Data and trust boundaries
 
-- **Local-first personal data.** CVs, professional profiles, audio and transcripts are intended to stay on the user's machine by default.
-- **Raw audio** is not stored or uploaded by default.
+- **Local-first personal data.** CVs, professional profiles and transcripts are intended to stay on the user's machine by default. Retention and deletion policies are not designed yet.
+- **Raw audio** is processed locally and is not persisted or uploaded by default.
 - **External AI providers** are a trust boundary. Only after the user enables a provider may selected transcript text and authorized context be sent to it. The provider's own terms and retention apply. Users must be able to see what is sent and turn the provider off.
 - **Vozvi backend** (planned) receives only account and entitlement data. See the API repository's security notes.
 - **Credentials.** User-provided API keys are planned to live in OS-native secure storage (Windows Credential Manager or equivalent), never in `localStorage`, plain files or source control. Not implemented.

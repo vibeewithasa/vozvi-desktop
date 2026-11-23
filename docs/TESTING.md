@@ -29,7 +29,9 @@ Run commands from the repository root in Windows PowerShell. Use `corepack pnpm`
 
 ## Language selection checklist
 
-The app stores the locale in WebView storage under `vozvi.ui.locale`. To reproduce a first launch, close the app and delete `%LOCALAPPDATA%\com.vozvi.desktop`.
+The app stores the locale in WebView storage under `vozvi.ui.locale`. Reproducing a first launch means clearing that stored value.
+
+> **Destructive, disposable data only.** The current bootstrap profile holds nothing but the locale preference, so with the app closed you may delete `%LOCALAPPDATA%\com.vozvi.desktop` (the whole WebView profile) on a development machine. Do not treat this as a generally safe operation: future versions may keep important local data there. Once the app stores anything else, clear only the locale entry or use a separate disposable profile instead.
 
 1. First launch shows "Choose your language / Elige tu idioma" with `English` and `Español`, and no status line.
 2. Click `English`: the status reads "Application ready: Vozvi v0.1.0" and the group is labeled "Interface language".
