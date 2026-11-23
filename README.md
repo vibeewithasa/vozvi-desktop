@@ -33,6 +33,7 @@ Phase F0-03: compilable scaffold with an English/Spanish localization baseline. 
 ```powershell
 corepack pnpm install
 corepack pnpm tauri dev                  # run in development mode
+corepack pnpm lint                       # ESLint
 corepack pnpm typecheck                  # TypeScript
 corepack pnpm test                       # Vitest (localization tests)
 corepack pnpm build                      # frontend production build
@@ -42,7 +43,11 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-No frontend linter is configured yet (planned for F0-04).
+CI (`.github/workflows/ci.yml`) runs the same checks on a Windows runner for pull requests to `main`.
+
+## Security notes
+
+- The Tauri CSP is currently `null` (not hardened). A restrictive CSP (`default-src 'self'`, `connect-src ipc: http://ipc.localhost`, plus a `devCsp` for Vite HMR) was tried in F0-04: the app rendered and IPC worked, but the language buttons stopped responding to clicks in the release build, and the cause was not diagnosed. Hardening must be resolved before any production release.
 
 ## Contributing
 

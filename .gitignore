@@ -31,3 +31,5 @@ coverage/
 !.vscode/extensions.json
 Thumbs.db
 .DS_Store
+# TypeScript incremental build info
+*.tsbuildinfo
