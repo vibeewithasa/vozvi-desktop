@@ -9,13 +9,34 @@ export type CaptureErrorCode =
   | "endpointUnavailable"
   | "startFailed"
   | "captureFailed"
+  | "unsupportedFormat"
   | "shutdownIncomplete"
   | "unsupportedPlatform";
 
 export type StreamFormat = {
   sampleRate: number;
   channels: number;
-  sampleFormat: "float32" | "pcm16" | "pcm24" | "pcm32" | "unsupported";
+  /** For example "float32", "pcm16" or "pcm24/32" (valid bits over container bits). */
+  sampleFormat: string;
+};
+
+/** Pipeline diagnostics: counters only, never audio. */
+export type PipelineStatus = {
+  inputSampleRate: number;
+  outputSampleRate: number;
+  chunksProduced: number;
+  chunksConsumed: number;
+  chunksDropped: number;
+  queueDepth: number;
+  queueHighWater: number;
+  queueCapacity: number;
+  lossMarkers: number;
+  discontinuityMarkers: number;
+  orderViolations: number;
+  resets: number;
+  sanitizedSamples: number;
+  resamplerLatencyMs: number;
+  consumerActive: boolean;
 };
 
 /** Counters and a coarse level only. Raw audio never reaches the frontend. */
@@ -34,6 +55,7 @@ export type CaptureStatus = {
   state: CaptureState;
   format: StreamFormat | null;
   stats: CaptureStats;
+  pipeline: PipelineStatus | null;
   error: CaptureError | null;
 };
 
@@ -53,6 +75,7 @@ export function errorCodeOf(error: unknown): CaptureErrorCode {
     "endpointUnavailable",
     "startFailed",
     "captureFailed",
+    "unsupportedFormat",
     "shutdownIncomplete",
     "unsupportedPlatform",
   ];

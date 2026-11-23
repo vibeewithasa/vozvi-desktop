@@ -6,7 +6,7 @@
 |---|---|---|
 | F1-01 | Output device enumeration and selection | Implemented |
 | F1-02 | Basic native WASAPI Loopback acquisition (explicit start/stop, counters only) | Implemented, diagnostic increment |
-| F1-03 | Processing, resampling and buffer pipeline | Not implemented |
+| F1-03 | Processing, resampling and buffer pipeline (16 kHz mono, bounded queue; see [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md)) | Implemented, no STT |
 | F1-04 | Complete capture lifecycle (pause/resume, sessions) | Not implemented |
 | F1-05 | Device hot-plug, disconnect and automatic recovery | Not implemented |
 | F1-06 | Testing with real, authorized call audio | Not implemented |
@@ -61,9 +61,9 @@ An explicit **Start capture** button begins a WASAPI Loopback capture of the sel
 
 - A dedicated worker thread owns all COM objects: it initializes COM (MTA), resolves the endpoint, activates `IAudioClient`, reads the real mix format with `GetMixFormat`, calls `Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 200 ms)` on the render endpoint, takes `IAudioCaptureClient` and starts the stream. Only `eRender` endpoints are used; `eCapture` and the microphone are never opened.
 - **Endpoint resolution at start:** `systemDefault` resolves `eConsole`, `communicationsDefault` resolves `eCommunications`, `endpoint` resolves the ID with `IMMDeviceEnumerator::GetDevice` and requires it to be active. It never falls back to another device: failures are returned as `noDefaultDevice`, `endpointUnavailable` or `startFailed`.
-- **Format:** the endpoint format is used as is. Interpreted layouts: float32 and 16, 24 and 32-bit PCM (including `WAVE_FORMAT_EXTENSIBLE`). Any other layout still counts frames but reports no level. No resampling or channel conversion happens (F1-03).
+- **Format:** the real endpoint mix format is read and validated before the stream is created (including valid bits and channel mask for extensible formats). Unsupported or inconsistent layouts fail the start with `unsupportedFormat` instead of being interpreted; supported layouts, downmix and resampling are in [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md).
 - **Reading:** the worker polls every 10 ms (so a stop request is noticed even when the device is silent, because loopback delivers no packets while nothing plays). Each packet is read with `GetBuffer`/`ReleaseBuffer` in matched pairs, flagged `SILENT` buffers are not read and count as zero level, and `DATA_DISCONTINUITY` buffers are counted.
-- **Reduction:** each buffer is reduced to counters and a peak value and discarded immediately. Audio is never stored, logged, uploaded or sent through IPC.
+- **Processing:** each packet goes through the native pipeline (decode, downmix, 16 kHz resampling, 20 ms chunks, bounded queue, diagnostic consumer) and is discarded; only counters and a peak level are kept. Audio is never stored, logged, uploaded or sent through IPC.
 - **Lifecycle and concurrency:** `CaptureController` keeps a small state machine (`Idle`, `Starting`, `Active`, `Stopping`, `Lingering`) under one short-held lock; the long waits (stream readiness, joining the worker) happen outside it, so `stop` is never blocked behind initialization. Every start creates a fresh per-session record that only its own worker writes to, so a stale worker can never overwrite a newer session. At most one worker owns the device: a second or concurrent start returns `alreadyRunning`, concurrent stops are safe and idempotent, and a stop during initialization cancels the start. A failure after the stream is ready makes the worker release everything itself and the status shows `error` until the user acts.
 - **Bounded shutdown:** a stop signals the worker and waits at most 3 s (start waits at most 10 s for readiness). If the worker is stuck in a driver call and does not return, the controller does **not** claim the device is released: the status is `error` with `shutdownIncomplete`, no new capture can start, and the handle is kept (never detached or force-terminated, because the worker thread must free its own COM objects). It is reaped as soon as the driver call returns; if it never does, only ending the process releases it. App exit also stops the worker with the same bounded wait.
 - **Buffer safety:** the mix-format metadata is validated before any byte is interpreted (non-zero rate, channels and block size, block size consistent with channels and sample size); packet sizes are checked and capped; every `GetBuffer` is released exactly once through a drop guard, so an early return or panic cannot leak a packet; non-finite float samples are ignored.
@@ -76,7 +76,7 @@ An explicit **Start capture** button begins a WASAPI Loopback capture of the sel
 | `stop_capture` | none | `CaptureStatus` (idle) |
 | `capture_status` | none | `CaptureStatus` |
 
-`CaptureStatus` = `{ state: "idle" | "capturing" | "error", format: { sampleRate, channels, sampleFormat } | null, stats: { framesCaptured, buffers, silentBuffers, discontinuities, level }, error }`. `level` is the peak (0..1) since the previous read, or `null` if the format is not interpreted. The UI polls `capture_status` every 500 ms only while capturing. While capturing, the device list is locked.
+`CaptureStatus` = `{ state: "idle" | "capturing" | "error", format: { sampleRate, channels, sampleFormat } | null, stats: { framesCaptured, buffers, silentBuffers, discontinuities, level }, pipeline: PipelineStatus | null, error }`. `level` is the peak (0..1) of the mono mix since the previous read, or `null` when no audio arrived since then. `PipelineStatus` is described in [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md). The UI polls `capture_status` every 500 ms only while capturing. While capturing, the device list is locked.
 
 ### Privacy and the mixed-audio notice
 
@@ -87,7 +87,7 @@ Loopback captures the **entire output mix** of the device: the interviewer, musi
 - A silent endpoint delivers no frames, so frame counts stay at 0 until something plays on it.
 - Counters and level are not a quality measurement and say nothing about intelligibility.
 - Capture follows the endpoint chosen at start; changing the Windows default or removing the device mid-capture is not tracked (F1-05).
-- The capture buffer is 200 ms; no latency or drop-rate figures exist.
+- The WASAPI buffer is 200 ms and the worker polls every 10 ms; no end-to-end latency has been measured.
 ## Tests
 
 - Rust, loopback (`loopback.rs`): buffer analysis (float32, PCM16/24/32, silent and discontinuity flags, unsupported format, out-of-bounds safety, non-finite samples), statistics accounting and saturation, format-metadata validation and the controller lifecycle with fake sources: start, duplicate and concurrent starts (exactly one capture, never two workers), concurrent stops, stop during initialization, start timeout with an unresponsive worker (`shutdownIncomplete`, no new start until it ends), stale-session isolation, restart, start failures, failure after ready, drop. One real-hardware test is `#[ignore]`.

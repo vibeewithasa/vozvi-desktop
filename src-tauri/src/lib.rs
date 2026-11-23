@@ -2,6 +2,7 @@ use serde::Serialize;
 
 mod audio_devices;
 mod loopback;
+mod pipeline;
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct AppInfo {
