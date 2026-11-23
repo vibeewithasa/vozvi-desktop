@@ -54,6 +54,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks on a Windows runner for pul
 - [Architecture](docs/ARCHITECTURE.md): implemented versus planned, audio and privacy contract.
 - [Security](docs/SECURITY.md): known issues (including the CSP), data boundaries, acceptance criteria.
 - [Testing](docs/TESTING.md): commands, coverage, manual checklist.
+- [Git workflow](docs/GIT_WORKFLOW.md): branch and PR policy, local safeguard, secret-review checklist.
 - [Decisions](docs/DECISIONS/): architecture decision records.
 - Backend: [vozvi-api](https://github.com/vibeewithasa/vozvi-api).
 

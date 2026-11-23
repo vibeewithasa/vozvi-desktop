@@ -1,0 +1,10 @@
+#!/bin/sh
+# Optional local safeguard (see docs/GIT_WORKFLOW.md): refuse pushes that update main.
+# Not server-side protection; bypassed by `git push --no-verify`.
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "pre-push: pushing to main is blocked. Use a feature branch and a pull request." >&2
+    exit 1
+  fi
+done
+exit 0

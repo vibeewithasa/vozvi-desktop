@@ -16,3 +16,4 @@ Instructions for AI coding agents and contributors working in this repository.
 - Run the project checks (see README) before every commit; do not disable checks to hide failures.
 - Never commit secrets, `.env` files, local agent settings or generated artifacts (build output, dependencies).
 - Respect the approved architecture and the current phase scope; do not add features, services or abstractions that were not requested.
+- Follow [docs/GIT_WORKFLOW.md](docs/GIT_WORKFLOW.md) for branches, pull requests, merges and the secret-review checklist. GitHub Free cannot enforce these rules, so they are procedural.
