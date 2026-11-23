@@ -126,8 +126,8 @@ pub fn check_selection(list: &OutputDeviceList, selection: &DeviceSelection) -> 
 }
 
 #[cfg(windows)]
-mod native {
-    use super::{OutputDeviceList, RawEndpoint, map_devices};
+pub(crate) mod native {
+    use super::{DeviceSelection, OutputDeviceList, RawEndpoint, map_devices};
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Media::Audio::{
@@ -138,6 +138,7 @@ mod native {
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
         CoUninitialize, STGM_READ,
     };
+    use windows::core::PCWSTR;
 
     /// Balances a successful `CoInitializeEx` with `CoUninitialize`.
     pub(crate) struct ComGuard(bool);
@@ -204,6 +205,71 @@ mod native {
             .ok()
             .and_then(|d| endpoint_id(&d).ok())
     }
+
+    /// Why a selection could not be turned into a concrete endpoint.
+    #[derive(Debug)]
+    pub(crate) enum ResolveError {
+        /// Windows has no default render endpoint for the requested role.
+        NoDefault,
+        EndpointNotFound,
+        EndpointInactive,
+        Api(String),
+    }
+
+    impl std::fmt::Display for ResolveError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                ResolveError::NoDefault => write!(f, "no default output device for this role"),
+                ResolveError::EndpointNotFound => {
+                    write!(f, "the selected output device was not found")
+                }
+                ResolveError::EndpointInactive => {
+                    write!(f, "the selected output device is not active")
+                }
+                ResolveError::Api(e) => write!(f, "audio device resolution failed: {e}"),
+            }
+        }
+    }
+
+    /// Resolves a selection to a concrete active render endpoint right now.
+    /// Never falls back to a different device.
+    pub(crate) fn resolve_device(
+        enumerator: &IMMDeviceEnumerator,
+        selection: &DeviceSelection,
+    ) -> Result<IMMDevice, ResolveError> {
+        let default_for = |role| {
+            // SAFETY: valid enumerator.
+            unsafe { enumerator.GetDefaultAudioEndpoint(eRender, role) }.map_err(|e| {
+                if e.code() == ERROR_NOT_FOUND_HRESULT {
+                    ResolveError::NoDefault
+                } else {
+                    ResolveError::Api(e.to_string())
+                }
+            })
+        };
+        match selection {
+            DeviceSelection::SystemDefault => default_for(eConsole),
+            DeviceSelection::CommunicationsDefault => default_for(eCommunications),
+            DeviceSelection::Endpoint { id } => {
+                let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+                // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call.
+                let device = unsafe { enumerator.GetDevice(PCWSTR(wide.as_ptr())) }
+                    .map_err(|_| ResolveError::EndpointNotFound)?;
+                // SAFETY: valid device.
+                let state =
+                    unsafe { device.GetState() }.map_err(|e| ResolveError::Api(e.to_string()))?;
+                if state == DEVICE_STATE_ACTIVE {
+                    Ok(device)
+                } else {
+                    Err(ResolveError::EndpointInactive)
+                }
+            }
+        }
+    }
+
+    /// HRESULT_FROM_WIN32(ERROR_NOT_FOUND), returned when a role has no default device.
+    const ERROR_NOT_FOUND_HRESULT: windows::core::HRESULT =
+        windows::core::HRESULT(0x80070490u32 as i32);
 
     pub fn list() -> Result<OutputDeviceList, String> {
         let _com = ComGuard::init()?;

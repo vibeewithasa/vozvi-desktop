@@ -15,7 +15,8 @@ The remote backend lives in the sibling repository [vozvi-api](https://github.co
 | Localization | English (`en`) and Spanish (`es`) interface; first-launch language choice; runtime switching |
 | Preference storage | Only the interface locale, in WebView `localStorage` under `vozvi.ui.locale` |
 | Audio output devices (F1-01) | Native Core Audio enumeration of active playback endpoints, "System default" (console), "Windows communications default" or explicit device selection (in memory), manual refresh; see [AUDIO_DEVICES.md](AUDIO_DEVICES.md). Discovery only, no audio is captured |
-| Tests | Vitest (21 tests: localization and the device picker) and Rust unit tests (13, plus one ignored real-Windows test) |
+| Loopback capture (F1-02) | Explicit start/stop of a native WASAPI Loopback capture on the selected output (shared mode, dedicated worker thread). Diagnostic only: counters and a coarse level, no audio leaves the native layer; see [AUDIO_DEVICES.md](AUDIO_DEVICES.md) |
+| Tests | Vitest (36 tests: localization, device picker, capture panel) and Rust unit tests (42, plus two ignored real-Windows tests) |
 | CI | GitHub Actions on a Windows runner (`.github/workflows/ci.yml`) |
 
 Source layout:
@@ -27,7 +28,7 @@ There is no audio capture, speech-to-text, database, secret storage, AI connecto
 
 ## Approved but not implemented
 
-- WASAPI Loopback capture (F1-02). Device enumeration and selection exist (F1-01); automatic device-change recovery (F1-05) does not, and the selection is not persisted.
+- The audio pipeline beyond the diagnostic capture: resampling and buffering (F1-03), the full capture lifecycle (F1-04), device-change recovery (F1-05) and real call-audio testing (F1-06). Device selection (F1-01) and basic loopback acquisition (F1-02) exist; the selection is not persisted.
 - Local streaming speech-to-text (STT). Moonshine is a **candidate** pending comparative benchmarks; alternatives are also candidates. No engine is selected.
 - Local persistence with SQLite (`rusqlite`).
 - OS-native secret storage for user-provided credentials.

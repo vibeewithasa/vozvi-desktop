@@ -14,11 +14,17 @@ type Load =
 
 const SYSTEM_DEFAULT: DeviceSelection = { kind: "systemDefault" };
 
-/** Output-device discovery and selection only. Nothing is captured. */
-export function OutputDevicePicker() {
+type Props = {
+  selection: DeviceSelection;
+  onSelectionChange: (selection: DeviceSelection) => void;
+  /** Locks the choice, for example while a capture is running. */
+  disabled?: boolean;
+};
+
+/** Output-device discovery and selection only. The selection is owned by the parent. */
+export function OutputDevicePicker({ selection, onSelectionChange, disabled = false }: Props) {
   const { t } = useLocale();
   const [load, setLoad] = useState<Load>({ state: "loading" });
-  const [selection, setSelection] = useState<DeviceSelection>(SYSTEM_DEFAULT);
   const [selectionLost, setSelectionLost] = useState(false);
   // Initial load. The default selection needs no validation.
   useEffect(() => {
@@ -38,7 +44,7 @@ export function OutputDevicePicker() {
       if (selection.kind === "endpoint") {
         const status = await validateDeviceSelection(selection);
         if (status === "endpointUnavailable") {
-          setSelection(SYSTEM_DEFAULT);
+          onSelectionChange(SYSTEM_DEFAULT);
           setSelectionLost(true);
         }
       }
@@ -48,7 +54,7 @@ export function OutputDevicePicker() {
     }
   };
   const choose = (next: DeviceSelection) => {
-    setSelection(next);
+    onSelectionChange(next);
     setSelectionLost(false);
   };
 
@@ -71,7 +77,7 @@ export function OutputDevicePicker() {
       )}
 
       {list && list.devices.length > 0 && (
-        <fieldset aria-labelledby="audio-output-heading">
+        <fieldset aria-labelledby="audio-output-heading" disabled={disabled}>
           <label>
             <input
               type="radio"
@@ -118,7 +124,7 @@ export function OutputDevicePicker() {
 
       {list && list.devices.length > 0 && <p>{t("meetingAppHint")}</p>}
 
-      <button type="button" onClick={() => void refresh()}>
+      <button type="button" onClick={() => void refresh()} disabled={disabled}>
         {t("refreshDevices")}
       </button>
     </section>

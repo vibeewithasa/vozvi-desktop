@@ -1,6 +1,21 @@
-# Audio output device discovery and selection (F1-01)
+# Audio output devices and loopback capture (F1-01, F1-02)
 
-Status: **implemented** (discovery and selection only). WASAPI Loopback capture (F1-02) and automatic device-change recovery (F1-05) are **not implemented**. Nothing in this feature opens, streams, captures or stores audio.
+## Roadmap status
+
+| Activity | Scope | Status |
+|---|---|---|
+| F1-01 | Output device enumeration and selection | Implemented |
+| F1-02 | Basic native WASAPI Loopback acquisition (explicit start/stop, counters only) | Implemented, diagnostic increment |
+| F1-03 | Processing, resampling and buffer pipeline | Not implemented |
+| F1-04 | Complete capture lifecycle (pause/resume, sessions) | Not implemented |
+| F1-05 | Device hot-plug, disconnect and automatic recovery | Not implemented |
+| F1-06 | Testing with real, authorized call audio | Not implemented |
+
+Gate H1 has not been evaluated.
+
+## Device discovery and selection (F1-01)
+
+Discovery and selection never open, stream, capture or store audio; capture is the separate F1-02 feature below.
 
 ## Scope
 
@@ -38,13 +53,50 @@ Both are async and run enumeration on a worker thread, so the UI never blocks. E
 - A default that is not an active device is treated as no default (`systemDefaultUnavailable`).
 - Live device-change notifications are not implemented (F1-05); the user refreshes manually.
 
+## Loopback capture (F1-02, diagnostic increment)
+
+An explicit **Start capture** button begins a WASAPI Loopback capture of the selected output; **Stop capture** ends it. Nothing runs before the click and there is no background recorder. It is a diagnostic: it proves frames arrive and reports counters, nothing more. There is no STT, no AI call, no persistence and no microphone.
+
+### Native implementation (`src-tauri/src/loopback.rs`)
+
+- A dedicated worker thread owns all COM objects: it initializes COM (MTA), resolves the endpoint, activates `IAudioClient`, reads the real mix format with `GetMixFormat`, calls `Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 200 ms)` on the render endpoint, takes `IAudioCaptureClient` and starts the stream. Only `eRender` endpoints are used; `eCapture` and the microphone are never opened.
+- **Endpoint resolution at start:** `systemDefault` resolves `eConsole`, `communicationsDefault` resolves `eCommunications`, `endpoint` resolves the ID with `IMMDeviceEnumerator::GetDevice` and requires it to be active. It never falls back to another device: failures are returned as `noDefaultDevice`, `endpointUnavailable` or `startFailed`.
+- **Format:** the endpoint format is used as is. Interpreted layouts: float32 and 16, 24 and 32-bit PCM (including `WAVE_FORMAT_EXTENSIBLE`). Any other layout still counts frames but reports no level. No resampling or channel conversion happens (F1-03).
+- **Reading:** the worker polls every 10 ms (so a stop request is noticed even when the device is silent, because loopback delivers no packets while nothing plays). Each packet is read with `GetBuffer`/`ReleaseBuffer` in matched pairs, flagged `SILENT` buffers are not read and count as zero level, and `DATA_DISCONTINUITY` buffers are counted.
+- **Reduction:** each buffer is reduced to counters and a peak value and discarded immediately. Audio is never stored, logged, uploaded or sent through IPC.
+- **Lifecycle and concurrency:** `CaptureController` keeps a small state machine (`Idle`, `Starting`, `Active`, `Stopping`, `Lingering`) under one short-held lock; the long waits (stream readiness, joining the worker) happen outside it, so `stop` is never blocked behind initialization. Every start creates a fresh per-session record that only its own worker writes to, so a stale worker can never overwrite a newer session. At most one worker owns the device: a second or concurrent start returns `alreadyRunning`, concurrent stops are safe and idempotent, and a stop during initialization cancels the start. A failure after the stream is ready makes the worker release everything itself and the status shows `error` until the user acts.
+- **Bounded shutdown:** a stop signals the worker and waits at most 3 s (start waits at most 10 s for readiness). If the worker is stuck in a driver call and does not return, the controller does **not** claim the device is released: the status is `error` with `shutdownIncomplete`, no new capture can start, and the handle is kept (never detached or force-terminated, because the worker thread must free its own COM objects). It is reaped as soon as the driver call returns; if it never does, only ending the process releases it. App exit also stops the worker with the same bounded wait.
+- **Buffer safety:** the mix-format metadata is validated before any byte is interpreted (non-zero rate, channels and block size, block size consistent with channels and sample size); packet sizes are checked and capped; every `GetBuffer` is released exactly once through a drop guard, so an early return or panic cannot leak a packet; non-finite float samples are ignored.
+
+### IPC
+
+| Command | Argument | Returns |
+|---|---|---|
+| `start_capture` | `DeviceSelection` | `CaptureStatus`, or a rejected `{ code, detail }` |
+| `stop_capture` | none | `CaptureStatus` (idle) |
+| `capture_status` | none | `CaptureStatus` |
+
+`CaptureStatus` = `{ state: "idle" | "capturing" | "error", format: { sampleRate, channels, sampleFormat } | null, stats: { framesCaptured, buffers, silentBuffers, discontinuities, level }, error }`. `level` is the peak (0..1) since the previous read, or `null` if the format is not interpreted. The UI polls `capture_status` every 500 ms only while capturing. While capturing, the device list is locked.
+
+### Privacy and the mixed-audio notice
+
+Loopback captures the **entire output mix** of the device: the interviewer, music, notifications, videos and any other app sound, and also the user''s own voice if it is routed to that output (for example monitoring, sidetone or conferencing software). The UI shows this notice in English and Spanish next to the controls. Nothing here claims the microphone can never appear indirectly.
+
+### Known limitations of the diagnostic
+
+- A silent endpoint delivers no frames, so frame counts stay at 0 until something plays on it.
+- Counters and level are not a quality measurement and say nothing about intelligibility.
+- Capture follows the endpoint chosen at start; changing the Windows default or removing the device mid-capture is not tracked (F1-05).
+- The capture buffer is 200 ms; no latency or drop-rate figures exist.
 ## Tests
 
+- Rust, loopback (`loopback.rs`): buffer analysis (float32, PCM16/24/32, silent and discontinuity flags, unsupported format, out-of-bounds safety, non-finite samples), statistics accounting and saturation, format-metadata validation and the controller lifecycle with fake sources: start, duplicate and concurrent starts (exactly one capture, never two workers), concurrent stops, stop during initialization, start timeout with an unresponsive worker (`shutdownIncomplete`, no new start until it ends), stale-session isolation, restart, start failures, failure after ready, drop. One real-hardware test is `#[ignore]`.
 - Rust (`audio_devices.rs`): mapping, default detection, missing default, inactive default, empty list, explicit and invalid IDs, console versus communications (different, same, and no communications device), JSON contract. One real-Windows test is `#[ignore]` because its result depends on the machine: `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored`.
+- Frontend (`src/audio/CapturePanel.test.tsx`): explicit start only, selection sent, live counters and level, unavailable level, stop, localized recoverable errors, recovery, native failure, Spanish and keyboard use.
 - Frontend (`src/audio/OutputDevicePicker.test.tsx`): loading, default marking, explicit selection and return to default, keyboard operation, refresh, vanished device, empty and error states, calls-device note, Spanish rendering. Translation completeness is covered in `src/App.test.tsx`.
 - CI runs the Rust tests (without the ignored one) and the frontend tests. CI does not exercise real audio devices.
 
-## Manual Windows verification
+## Manual Windows verification (F1-01 and F1-02)
 
 1. Build and run: `corepack pnpm tauri build --no-bundle`, then open `src-tauri\target\release\vozvi-desktop.exe`.
 2. The language buttons are at the top right, visible without scrolling at the default window size. The "Audio output" section lists your active playback devices; "System default" and "Windows communications default" name the current device for each role (they may differ), and the console default device also shows "(Windows default)".
@@ -52,13 +104,13 @@ Both are async and run enumeration on a worker thread, so the UI never blocks. E
 4. Change the Windows default in Sound settings, press "Refresh devices" and confirm the label follows it.
 5. Disable the device you selected in Sound settings, press "Refresh devices" and confirm the notice and the fall back to System default.
 6. Switch the interface language and confirm the section is translated.
-7. Confirm nothing is captured: the app should not appear in the Windows microphone-use indicator, and the text states that no audio is captured.
+7. Capture check (F1-02): select the output that will play authorized test audio, press "Start capture", play a short known sound, and confirm the frame count rises and the signal level responds; press "Stop capture" and confirm it returns to "Not capturing". Press start and stop again. Confirm the app is absent from the Windows microphone-use indicator. Do not use real interview audio.
 
 Machines with a single playback device can only verify steps 2, 3 (default only) and 6.
 
 ## Known limitations
 
 - Windows only; other platforms return an error and are unsupported.
-- No persistence and no live device-change events.
+- No persistence and no live device-change events (F1-05).
 - Friendly names come from the driver and may be long or duplicated.
 - The `csp: null` issue in [SECURITY.md](SECURITY.md) is unrelated to this feature and remains release-blocking.

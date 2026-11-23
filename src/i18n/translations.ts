@@ -34,6 +34,27 @@ const en = {
   communicationsDefaultNone: "no communications device available",
   meetingAppHint:
     "Meeting apps do not always use the Windows communications default. Select the output your meeting app actually plays through.",
+  captureHeading: "Audio capture (diagnostic)",
+  captureNotice:
+    "Loopback captures the entire output mix of the selected device: the interviewer, music, notifications, videos and any other app sound, and also your own voice if it is routed to that output (for example through monitoring or sidetone). Audio is processed in memory only, is not saved or sent anywhere, and no speech recognition runs. The microphone is not captured.",
+  captureStart: "Start capture",
+  captureStop: "Stop capture",
+  captureIdle: "Not capturing",
+  captureActive: "Capturing the audio output",
+  captureFormat: "Format: {rate} Hz, {channels} channels, {format}",
+  captureFrames: "Frames captured: {count}",
+  captureSilent: "Silent buffers: {count}",
+  captureDiscontinuities: "Discontinuities: {count}",
+  captureLevel: "Signal level",
+  captureLevelUnavailable: "Signal level is not available for this audio format.",
+  captureErrorNoDefault: "Windows has no output device for that default.",
+  captureErrorEndpoint: "The selected output device is not available.",
+  captureErrorAlready: "A capture is already running.",
+  captureErrorStart: "Capture could not start. Try another output device.",
+  captureErrorFailed: "Capture stopped unexpectedly. Start it again.",
+  captureErrorShutdown:
+    "The previous capture has not released the audio device yet. Wait a moment and try again.",
+  captureErrorUnsupported: "Audio capture is only supported on Windows.",
 } as const;
 
 export type MessageKey = keyof typeof en;
@@ -65,6 +86,27 @@ const es: Messages = {
   communicationsDefaultNone: "no hay dispositivo de comunicaciones disponible",
   meetingAppHint:
     "Las aplicaciones de reuniones no siempre usan el dispositivo de comunicaciones predeterminado de Windows. Selecciona la salida por la que reproduce tu aplicación de reuniones.",
+  captureHeading: "Captura de audio (diagnóstico)",
+  captureNotice:
+    "La captura loopback registra toda la mezcla de salida del dispositivo seleccionado: el entrevistador, música, notificaciones, videos y cualquier otro sonido de aplicaciones, y también tu propia voz si se enruta a esa salida (por ejemplo mediante monitoreo o sidetone). El audio se procesa solo en memoria, no se guarda ni se envía a ningún lugar, y no se ejecuta reconocimiento de voz. El micrófono no se captura.",
+  captureStart: "Iniciar captura",
+  captureStop: "Detener captura",
+  captureIdle: "Sin capturar",
+  captureActive: "Capturando la salida de audio",
+  captureFormat: "Formato: {rate} Hz, {channels} canales, {format}",
+  captureFrames: "Fotogramas capturados: {count}",
+  captureSilent: "Búferes silenciosos: {count}",
+  captureDiscontinuities: "Discontinuidades: {count}",
+  captureLevel: "Nivel de señal",
+  captureLevelUnavailable: "El nivel de señal no está disponible para este formato de audio.",
+  captureErrorNoDefault: "Windows no tiene un dispositivo de salida para ese predeterminado.",
+  captureErrorEndpoint: "El dispositivo de salida seleccionado no está disponible.",
+  captureErrorAlready: "Ya hay una captura en curso.",
+  captureErrorStart: "No se pudo iniciar la captura. Prueba con otro dispositivo de salida.",
+  captureErrorFailed: "La captura se detuvo inesperadamente. Vuelve a iniciarla.",
+  captureErrorShutdown:
+    "La captura anterior aún no ha liberado el dispositivo de audio. Espera un momento y vuelve a intentarlo.",
+  captureErrorUnsupported: "La captura de audio solo es compatible con Windows.",
 };
 
 export const MESSAGES: Record<Locale, Messages> = { en, es };

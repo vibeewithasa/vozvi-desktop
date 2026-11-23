@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { OutputDevicePicker } from "./audio/OutputDevicePicker";
+import { AudioSection } from "./audio/AudioSection";
 import { LanguagePicker, useLocale } from "./i18n";
 import { MESSAGES } from "./i18n/translations";
 
@@ -49,7 +49,7 @@ export default function App() {
         <LanguagePicker />
       </header>
       <StatusLine />
-      <OutputDevicePicker />
+      <AudioSection />
     </main>
   );
 }
