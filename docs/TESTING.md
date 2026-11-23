@@ -1,0 +1,45 @@
+# Desktop testing
+
+Run commands from the repository root in Windows PowerShell. Use `corepack pnpm` (the pnpm version is pinned in `package.json`).
+
+## Commands
+
+| Purpose | Command |
+|---|---|
+| Install (matches CI) | `corepack pnpm install --frozen-lockfile` |
+| Frontend lint (ESLint) | `corepack pnpm lint` |
+| TypeScript typecheck (app and Vite config) | `corepack pnpm typecheck` |
+| Frontend tests (Vitest) | `corepack pnpm test` |
+| Frontend production build | `corepack pnpm build` |
+| Rust formatting | `cargo fmt --check --manifest-path src-tauri/Cargo.toml` |
+| Rust compile check | `cargo check --locked --manifest-path src-tauri/Cargo.toml` |
+| Rust lints, warnings as errors | `cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` |
+| Rust tests | `cargo test --locked --manifest-path src-tauri/Cargo.toml` |
+| Native Windows build, no installer | `corepack pnpm tauri build --no-bundle` |
+
+## What is covered where
+
+**Automated in CI** (`.github/workflows/ci.yml`, Windows runner, pull requests to `main` and pushes to `main`): every command in the table above. The test suites are: Vitest, 8 tests on localization (first launch, English, Spanish, persistence across remount, invalid stored value, runtime switching with the keyboard, localized error state, translation completeness); Rust, 1 unit test (`app_info`).
+
+**Local smoke test (manual, not in CI):** build the release binary and open `src-tauri/target/release/vozvi-desktop.exe`. During F0-03 and F0-04 this was also done with Windows UI Automation and real mouse clicks; that script is not committed, so there is no repeatable automated GUI test.
+
+**Manual Windows UI verification:** use the checklist below.
+
+**Planned, not implemented:** audio hardware tests (device selection, device removal, mixed output), STT accuracy and latency benchmarks (F0-07 defines the protocol), and release, installer and signing verification. No performance results exist.
+
+## Language selection checklist
+
+The app stores the locale in WebView storage under `vozvi.ui.locale`. To reproduce a first launch, close the app and delete `%LOCALAPPDATA%\com.vozvi.desktop`.
+
+1. First launch shows "Choose your language / Elige tu idioma" with `English` and `Español`, and no status line.
+2. Click `English`: the status reads "Application ready: Vozvi v0.1.0" and the group is labeled "Interface language".
+3. Click `Español`: the status reads "Aplicación lista: Vozvi v0.1.0" and the group is labeled "Idioma de la interfaz", without restarting.
+4. Close and reopen the app: it opens directly in the last chosen language.
+5. With the keyboard only: Tab reaches both buttons with a visible focus ring; Enter activates the focused one; the active language has `aria-pressed="true"`.
+6. Interface language does not affect any transcription setting (none exists yet).
+
+## Baseline tool versions observed
+
+Observed during F0-03 and F0-04. These are observations, not requirements (see the README for minimums).
+
+Windows 11 (build 26200) x64; Node 22.16.0; pnpm 10.34.9; Rust 1.100.0 (MSVC target); Tauri CLI 2.12.6; Vite 8.3.8; TypeScript 6.0.3; Vitest 5.1.1; ESLint 10.15.0; Visual Studio Build Tools 2026 with MSVC 14.52 and Windows SDK 10.0.26100; WebView2 Runtime 157.0.4341.60.

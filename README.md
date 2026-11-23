@@ -12,7 +12,7 @@ Vozvi desktop application: interview assistance through output-audio capture, lo
 
 ## Status
 
-Phase F0-03: compilable scaffold with an English/Spanish localization baseline. A single "Vozvi" window shows a minimal screen that queries the Rust backend (`app_info` command). There is no audio capture, STT, SQLite, AI connectors or authentication.
+Foundation phase (F0): compilable scaffold with an English/Spanish localization baseline. A single "Vozvi" window shows a minimal screen that queries the Rust backend (`app_info` command). There is no audio capture, STT, SQLite, AI connectors or authentication.
 
 ## Localization
 
@@ -48,6 +48,14 @@ CI (`.github/workflows/ci.yml`) runs the same checks on a Windows runner for pul
 ## Security notes
 
 - The Tauri CSP is currently `null` (not hardened). A restrictive CSP (`default-src 'self'`, `connect-src ipc: http://ipc.localhost`, plus a `devCsp` for Vite HMR) was tried in F0-04: the app rendered and IPC worked, but the language buttons stopped responding to clicks in the release build, and the cause was not diagnosed. Hardening must be resolved before any production release.
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md): implemented versus planned, audio and privacy contract.
+- [Security](docs/SECURITY.md): known issues (including the CSP), data boundaries, acceptance criteria.
+- [Testing](docs/TESTING.md): commands, coverage, manual checklist.
+- [Decisions](docs/DECISIONS/): architecture decision records.
+- Backend: [vozvi-api](https://github.com/vibeewithasa/vozvi-api).
 
 ## Contributing
 
