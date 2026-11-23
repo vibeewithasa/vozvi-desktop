@@ -26,3 +26,7 @@ Interview audio and personal context (CVs, profiles, transcripts) are sensitive.
 ## Alternatives
 
 Hosted STT was not selected because of privacy and audio-upload concerns. Other local engines remain candidates in the benchmark.
+
+## Related
+
+- [STT benchmark protocol](../STT_BENCHMARK.md) defines how the engine will be compared; no benchmark has been run.
