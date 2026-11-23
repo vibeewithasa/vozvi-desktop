@@ -1,4 +1,4 @@
-# Secretos y configuracion local
+# Secrets and local configuration
 .env
 .env.*
 !.env.example
@@ -9,13 +9,13 @@ secrets/
 appsettings.*.local.json
 *.user
 
-# Artefactos de agentes
+# Agent artifacts
 .claude/settings.local.json
 .codex/
 graphify-out/
 .ponytail*
 
-# Builds y temporales
+# Builds and temporary files
 node_modules/
 dist/
 build/
