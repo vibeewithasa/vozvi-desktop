@@ -5,6 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
+// The native layer emits "devices-changed"; the tests fire the registered handlers directly.
+const deviceChangedHandlers: Array<() => void> = [];
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn((_name: string, handler: () => void) => {
+    deviceChangedHandlers.push(handler);
+    return Promise.resolve(() => {
+      const i = deviceChangedHandlers.indexOf(handler);
+      if (i >= 0) deviceChangedHandlers.splice(i, 1);
+    });
+  }),
+}));
+
 import { invoke } from "@tauri-apps/api/core";
 import { LocaleProvider } from "../i18n";
 import { LOCALE_STORAGE_KEY } from "../i18n/storage";
@@ -113,7 +125,7 @@ describe("OutputDevicePicker", () => {
     await waitFor(() => expect(calls("list_output_devices")).toBe(2));
   });
 
-  it("reverts to the system default when the selected device disappears", async () => {
+  it("keeps a vanished explicit device selected and shows it as unavailable, never switching to the default", async () => {
     let call = 0;
     backend({
       list: () =>
@@ -122,18 +134,73 @@ describe("OutputDevicePicker", () => {
             ? list()
             : list({ devices: [{ id: "spk", name: "Speakers", isDefault: true }] }),
         ),
-      validate: () => Promise.resolve("endpointUnavailable"),
     });
     mount();
     await userEvent.click(await radio("Headset"));
     await userEvent.click(screen.getByRole("button", { name: "Refresh devices" }));
-    expect(
-      await screen.findByText("The selected device is no longer available. Using the system default."),
-    ).toBeTruthy();
-    expect(((await radio(/System default/)) as HTMLInputElement).checked).toBe(true);
-    expect(screen.queryByRole("radio", { name: "Headset" })).toBeNull();
+    expect(await screen.findByText(/The selected output device is not available/)).toBeTruthy();
+    const gone = (await radio("Headset (unavailable)")) as HTMLInputElement;
+    expect(gone.checked).toBe(true);
+    expect(gone.disabled).toBe(true);
+    expect(((await radio(/System default/)) as HTMLInputElement).checked).toBe(false);
+    // It leaves this state only when the user chooses another output.
+    await userEvent.click(await radio(/System default/));
+    await waitFor(() => expect(screen.queryByRole("radio", { name: "Headset (unavailable)" })).toBeNull());
+    expect(screen.queryByText(/The selected output device is not available/)).toBeNull();
   });
 
+  it("refreshes by itself when Windows reports a device change, keeping the selection", async () => {
+    let devices = list();
+    backend({ list: () => Promise.resolve(devices) });
+    mount();
+    await userEvent.click(await radio("Headset"));
+    expect(screen.queryByRole("radio", { name: "Dock" })).toBeNull();
+    devices = list({
+      devices: [...list().devices, { id: "dock", name: "Dock", isDefault: false }],
+    });
+    expect(deviceChangedHandlers).toHaveLength(1);
+    deviceChangedHandlers[0]();
+    expect(await radio("Dock")).toBeTruthy();
+    expect(((await radio("Headset")) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByText("Loading audio devices…")).toBeNull(); // refreshed in place
+  });
+
+  it("an explicit device that comes back is selectable and no longer unavailable", async () => {
+    let present = true;
+    backend({
+      list: () =>
+        Promise.resolve(
+          present ? list() : list({ devices: [{ id: "spk", name: "Speakers", isDefault: true }] }),
+        ),
+    });
+    mount();
+    await userEvent.click(await radio("Headset"));
+    present = false;
+    deviceChangedHandlers[0]();
+    expect(await radio("Headset (unavailable)")).toBeTruthy();
+    present = true;
+    deviceChangedHandlers[0]();
+    const back = (await radio("Headset")) as HTMLInputElement;
+    expect(back.checked).toBe(true);
+    expect(back.disabled).toBe(false);
+    expect(screen.queryByText(/not available/)).toBeNull();
+  });
+
+  it("names the unavailable device in Spanish", async () => {
+    let present = true;
+    backend({
+      list: () =>
+        Promise.resolve(
+          present ? list() : list({ devices: [{ id: "spk", name: "Speakers", isDefault: true }] }),
+        ),
+    });
+    mount("es");
+    await userEvent.click(await radio("Headset"));
+    present = false;
+    deviceChangedHandlers[0]();
+    expect(await radio("Headset (no disponible)")).toBeTruthy();
+    expect(await screen.findByText(/El dispositivo de salida seleccionado no está disponible/)).toBeTruthy();
+  });
   it("shows an empty state when there are no active devices", async () => {
     backend({
       list: () => Promise.resolve(list({ devices: [], defaultId: null, communicationsId: null })),

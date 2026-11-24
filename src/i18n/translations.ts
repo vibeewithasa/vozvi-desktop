@@ -28,7 +28,7 @@ const en = {
     "No active audio output devices were found. Connect or enable one, then refresh.",
   devicesError: "Audio devices could not be listed. Try refreshing.",
   selectionUnavailable:
-    "The selected device is no longer available. Using the system default.",
+    "The selected output device is not available. It stays selected until you choose another one; reconnect it or pick a different output.",
   communicationsDefaultOption: "Windows communications default",
   communicationsDefaultCurrent: "currently {name}",
   communicationsDefaultNone: "no communications device available",
@@ -59,12 +59,26 @@ const en = {
   captureErrorEndpoint: "The selected output device is not available.",
   captureErrorAlready: "A capture is already running.",
   captureErrorStart: "Capture could not start. Try another output device.",
-  captureErrorFailed: "Capture stopped unexpectedly. Resume to try again, or stop the session.",
+  captureErrorFailed: "Capture stopped unexpectedly. Retry, or stop the session.",
   captureErrorShutdown:
     "The previous capture has not released the audio device yet. Wait a moment and try again.",
   captureErrorUnsupported: "Audio capture is only supported on Windows.",
   captureErrorInvalid: "That action is not available in the current capture state.",
   captureErrorInvalidEndpoint: "The selected endpoint is not a valid output device. Choose another output.",
+  captureErrorDeviceLost:
+    "The output device was lost and capture could not be restored automatically. Retry, or stop the session.",
+  captureStateRecovering: "Recovering the audio device…",
+  captureRecoveryAttempt: "Recovery attempt {attempt} of {max}",
+  captureRecoveryPending: "Preparing the first recovery attempt…",
+  captureRecoveryDeviceLost: "Reason: the output device became unavailable.",
+  captureRecoveryDefaultChanged: "Reason: the Windows default output changed; following it.",
+  captureRecoveryDeviceAvailable: "Reason: the selected output is available again.",
+  captureRecovered: "Capture recovered. Audio before the interruption is not included.",
+  captureOutputName: "Capturing from: {name}",
+  captureRetry: "Retry capture",
+  sessionRecoveries: "Automatic recoveries: {count}",
+  deviceUnavailableOption: "{name} (unavailable)",
+  deviceUnknownName: "Unknown device",
   captureStatusUnknown:
     "Capture status unknown. Reconnecting to the audio controller… Stop is available in case a capture is still running.",
   capturePause: "Pause capture",
@@ -74,7 +88,7 @@ const en = {
   captureStatePaused: "Capture paused. Vozvi is not collecting audio.",
   captureStateResuming: "Resuming capture…",
   captureStateStopping: "Stopping: releasing the audio device…",
-  captureStateError: "Capture needs attention. Resume to try again, or stop the session.",
+  captureStateError: "Capture needs attention. Retry, or stop the session.",
   captureCleanupPending: "Waiting for the audio device to be released…",
   captureResumeFailed:
     "Resume failed and the session is still paused. Try again, or stop the session to choose another output.",
@@ -109,7 +123,7 @@ const es: Messages = {
   devicesError:
     "No se pudieron listar los dispositivos de audio. Intenta actualizar.",
   selectionUnavailable:
-    "El dispositivo seleccionado ya no está disponible. Se usa el predeterminado del sistema.",
+    "El dispositivo de salida seleccionado no está disponible. Sigue seleccionado hasta que elijas otro; vuelve a conectarlo o elige una salida distinta.",
   communicationsDefaultOption: "Predeterminado de comunicaciones de Windows",
   communicationsDefaultCurrent: "actualmente {name}",
   communicationsDefaultNone: "no hay dispositivo de comunicaciones disponible",
@@ -141,12 +155,26 @@ const es: Messages = {
   captureErrorAlready: "Ya hay una captura en curso.",
   captureErrorStart: "No se pudo iniciar la captura. Prueba con otro dispositivo de salida.",
   captureErrorFailed:
-    "La captura se detuvo inesperadamente. Reanuda para intentarlo de nuevo, o detén la sesión.",
+    "La captura se detuvo inesperadamente. Reintenta o detén la sesión.",
   captureErrorShutdown:
     "La captura anterior aún no ha liberado el dispositivo de audio. Espera un momento y vuelve a intentarlo.",
   captureErrorUnsupported: "La captura de audio solo es compatible con Windows.",
   captureErrorInvalid: "Esa acción no está disponible en el estado actual de la captura.",
   captureErrorInvalidEndpoint: "El punto de conexión seleccionado no es un dispositivo de salida válido. Elige otra salida.",
+  captureErrorDeviceLost:
+    "Se perdió el dispositivo de salida y no se pudo restaurar la captura automáticamente. Reintenta o detén la sesión.",
+  captureStateRecovering: "Recuperando el dispositivo de audio…",
+  captureRecoveryAttempt: "Intento de recuperación {attempt} de {max}",
+  captureRecoveryPending: "Preparando el primer intento de recuperación…",
+  captureRecoveryDeviceLost: "Motivo: el dispositivo de salida dejó de estar disponible.",
+  captureRecoveryDefaultChanged: "Motivo: cambió la salida predeterminada de Windows; se sigue el cambio.",
+  captureRecoveryDeviceAvailable: "Motivo: la salida seleccionada vuelve a estar disponible.",
+  captureRecovered: "Captura recuperada. El audio anterior a la interrupción no se incluye.",
+  captureOutputName: "Capturando desde: {name}",
+  captureRetry: "Reintentar captura",
+  sessionRecoveries: "Recuperaciones automáticas: {count}",
+  deviceUnavailableOption: "{name} (no disponible)",
+  deviceUnknownName: "Dispositivo desconocido",
   captureStatusUnknown:
     "Estado de la captura desconocido. Reconectando con el controlador de audio… Detener sigue disponible por si una captura continúa activa.",
   capturePause: "Pausar captura",
@@ -156,7 +184,7 @@ const es: Messages = {
   captureStatePaused: "Captura en pausa. Vozvi no está recopilando audio.",
   captureStateResuming: "Reanudando captura…",
   captureStateStopping: "Deteniendo: liberando el dispositivo de audio…",
-  captureStateError: "La captura necesita atención. Reanuda para intentarlo de nuevo, o detén la sesión.",
+  captureStateError: "La captura necesita atención. Reintenta o detén la sesión.",
   captureCleanupPending: "Esperando a que se libere el dispositivo de audio…",
   captureResumeFailed:
     "No se pudo reanudar y la sesión sigue en pausa. Inténtalo de nuevo, o detén la sesión para elegir otra salida.",

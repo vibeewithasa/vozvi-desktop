@@ -1,18 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useLocale } from "../i18n";
-import {
-  listOutputDevices,
-  validateDeviceSelection,
-  type DeviceSelection,
-  type OutputDeviceList,
-} from "./outputDevices";
+import { onDevicesChanged } from "./deviceEvents";
+import { listOutputDevices, type DeviceSelection, type OutputDeviceList } from "./outputDevices";
 
 type Load =
   | { state: "loading" }
   | { state: "ready"; list: OutputDeviceList }
   | { state: "error" };
-
-const SYSTEM_DEFAULT: DeviceSelection = { kind: "systemDefault" };
 
 type Props = {
   selection: DeviceSelection;
@@ -21,48 +15,72 @@ type Props = {
   disabled?: boolean;
 };
 
-/** Output-device discovery and selection only. The selection is owned by the parent. */
+/**
+ * Output-device discovery and selection only. The selection is owned by the parent. The list
+ * also refreshes by itself when Windows reports an output-device change. An explicit device
+ * that disappears stays selected and is shown as unavailable until the user chooses another
+ * one: it is never silently replaced by the system default.
+ */
 export function OutputDevicePicker({ selection, onSelectionChange, disabled = false }: Props) {
   const { t } = useLocale();
   const [load, setLoad] = useState<Load>({ state: "loading" });
-  const [selectionLost, setSelectionLost] = useState(false);
-  // Initial load. The default selection needs no validation.
+  /** Last known friendly names, so a vanished device can still be named. */
+  const [knownNames, setKnownNames] = useState<Record<string, string>>({});
+
+  const apply = useCallback((next: OutputDeviceList) => {
+    setKnownNames((prev) => ({
+      ...prev,
+      ...Object.fromEntries(next.devices.map((d) => [d.id, d.name])),
+    }));
+    setLoad({ state: "ready", list: next });
+  }, []);
+
+  // Initial load.
   useEffect(() => {
     let cancelled = false;
     listOutputDevices()
-      .then((list) => !cancelled && setLoad({ state: "ready", list }))
+      .then((next) => !cancelled && apply(next))
       .catch(() => !cancelled && setLoad({ state: "error" }));
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [apply]);
+
+  // A Windows device change refreshes the list in place (no loading flicker, no selection change).
+  useEffect(() => {
+    let cancelled = false;
+    let latest = 0;
+    const stop = onDevicesChanged(() => {
+      const mine = ++latest;
+      listOutputDevices()
+        .then((next) => !cancelled && mine === latest && apply(next))
+        .catch(() => {});
+    });
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [apply]);
 
   const refresh = async () => {
     setLoad({ state: "loading" });
     try {
-      const list = await listOutputDevices();
-      if (selection.kind === "endpoint") {
-        const status = await validateDeviceSelection(selection);
-        if (status === "endpointUnavailable") {
-          onSelectionChange(SYSTEM_DEFAULT);
-          setSelectionLost(true);
-        }
-      }
-      setLoad({ state: "ready", list });
+      apply(await listOutputDevices());
     } catch {
       setLoad({ state: "error" });
     }
   };
-  const choose = (next: DeviceSelection) => {
-    onSelectionChange(next);
-    setSelectionLost(false);
-  };
-
+  const choose = (next: DeviceSelection) => onSelectionChange(next);
   const list = load.state === "ready" ? load.list : null;
   const byId = (id: string | null) =>
     list?.devices.find((d) => d.id === id)?.name ?? null;
   const defaultName = byId(list?.defaultId ?? null);
   const communicationsName = byId(list?.communicationsId ?? null);
+  // An explicit selection that is not among the active devices: keep showing it, as unavailable.
+  const unavailableId =
+    list && selection.kind === "endpoint" && !list.devices.some((d) => d.id === selection.id)
+      ? selection.id
+      : null;
 
   return (
     <section aria-labelledby="audio-output-heading" className="audio-output">
@@ -71,19 +89,19 @@ export function OutputDevicePicker({ selection, onSelectionChange, disabled = fa
 
       {load.state === "loading" && <p role="status">{t("devicesLoading")}</p>}
       {load.state === "error" && <p role="alert">{t("devicesError")}</p>}
-      {selectionLost && <p role="status">{t("selectionUnavailable")}</p>}
-      {list && list.devices.length === 0 && (
+      {unavailableId !== null && <p role="status">{t("selectionUnavailable")}</p>}
+      {list && list.devices.length === 0 && unavailableId === null && (
         <p role="status">{t("devicesEmpty")}</p>
       )}
 
-      {list && list.devices.length > 0 && (
+      {list && (list.devices.length > 0 || unavailableId !== null) && (
         <fieldset aria-labelledby="audio-output-heading" disabled={disabled}>
           <label>
             <input
               type="radio"
               name="output-device"
               checked={selection.kind === "systemDefault"}
-              onChange={() => choose(SYSTEM_DEFAULT)}
+              onChange={() => choose({ kind: "systemDefault" })}
             />{" "}
             {t("systemDefaultOption")}
             {" — "}
@@ -105,6 +123,14 @@ export function OutputDevicePicker({ selection, onSelectionChange, disabled = fa
               ? t("communicationsDefaultCurrent", { name: communicationsName })
               : t("communicationsDefaultNone")}
           </label>
+          {unavailableId !== null && (
+            <label>
+              <input type="radio" name="output-device" checked disabled readOnly />{" "}
+              {t("deviceUnavailableOption", {
+                name: knownNames[unavailableId] ?? t("deviceUnknownName"),
+              })}
+            </label>
+          )}
           {list.devices.map((device) => (
             <label key={device.id}>
               <input
