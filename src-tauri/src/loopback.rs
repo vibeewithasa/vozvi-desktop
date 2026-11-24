@@ -1,16 +1,24 @@
-//! Minimal WASAPI Loopback acquisition (F1-02): a diagnostic capture of the full
-//! output mix of one render endpoint, in shared mode.
+//! WASAPI Loopback acquisition (F1-02) feeding the audio pipeline (F1-03).
 //!
-//! Privacy contract: audio is read into a native buffer, reduced to a few counters
-//! and a peak level, and discarded. It is never stored, logged, uploaded or sent
-//! through IPC. Capture only runs after an explicit `start` and ends on `stop`.
-//! The microphone is never opened: only `eRender` endpoints are used, with the
-//! loopback flag.
+//! A capture is a diagnostic: an explicit `start` opens a loopback stream on one `eRender`
+//! endpoint in shared mode; each packet goes through the native pipeline (decode, downmix,
+//! resample to 16 kHz mono, 20 ms chunks, bounded queue, diagnostic consumer) and is
+//! discarded. Only counters leave the native layer.
 //!
-//! Deferred on purpose: resampling and buffering (F1-03), full session lifecycle
-//! with pause/resume (F1-04), device-change recovery (F1-05).
+//! Privacy contract: audio is never stored, logged, uploaded or sent through IPC, no
+//! microphone endpoint is ever opened, and capture only runs between an explicit `start`
+//! and `stop`.
+//!
+//! Deferred on purpose: the full session lifecycle with pause/resume (F1-04) and device
+//! change recovery (F1-05).
 
 use crate::audio_devices::DeviceSelection;
+use crate::pipeline::consumer::{ConsumerRunner, DiscardConsumer, DiscardStats};
+use crate::pipeline::format::SourceFormat;
+use crate::pipeline::queue::ChunkQueue;
+use crate::pipeline::{
+    FLAG_DISCONTINUITY, FLAG_SILENT, Pipeline, PipelineCounters, QUEUE_CAPACITY_CHUNKS,
+};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -18,130 +26,36 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Sample layout of the endpoint mix, as reported by Windows.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum SampleFormat {
-    Float32,
-    Pcm16,
-    Pcm24,
-    Pcm32,
-    /// A layout this increment does not interpret: frames are counted but no level is computed.
-    Unsupported,
-}
-
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+/// Source mix format as shown to the frontend.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamFormat {
     pub sample_rate: u32,
     pub channels: u16,
-    pub sample_format: SampleFormat,
-    /// Bytes per frame (`nBlockAlign`).
-    #[serde(skip)]
-    pub block_align: u16,
+    /// For example `float32`, `pcm16`, `pcm24` or `pcm24/32` (valid bits over container bits).
+    pub sample_format: String,
 }
 
-impl StreamFormat {
-    /// Checks that the metadata is self-consistent before any byte is interpreted.
-    pub fn validate(&self) -> Result<(), String> {
-        if self.sample_rate == 0 || self.channels == 0 || self.block_align == 0 {
-            return Err(
-                "the mix format has a zero sample rate, channel count or block size".into(),
-            );
+impl From<&SourceFormat> for StreamFormat {
+    fn from(f: &SourceFormat) -> Self {
+        StreamFormat {
+            sample_rate: f.sample_rate,
+            channels: f.channels,
+            sample_format: f.label(),
         }
-        let container_bytes = match self.sample_format {
-            SampleFormat::Float32 | SampleFormat::Pcm32 => Some(4),
-            SampleFormat::Pcm16 => Some(2),
-            SampleFormat::Pcm24 => Some(3),
-            SampleFormat::Unsupported => None,
-        };
-        if let Some(bytes) = container_bytes
-            && usize::from(self.block_align) != usize::from(self.channels) * bytes
-        {
-            return Err(
-                "the mix format block size does not match its channels and sample size".into(),
-            );
-        }
-        Ok(())
     }
 }
 
-/// What one captured buffer contributed. Contains no audio.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BufferInfo {
+/// One WASAPI packet, borrowed only for the duration of the callback.
+pub struct Packet<'a> {
+    /// Interleaved frames in the source format; not read when `flags` has the silent bit.
+    pub data: &'a [u8],
     pub frames: u32,
-    pub silent: bool,
-    pub discontinuity: bool,
-    /// Peak absolute amplitude in 0.0..=1.0, when the sample format is understood.
-    pub peak: Option<f32>,
+    /// `AUDCLNT_BUFFERFLAGS_*` bits (`FLAG_SILENT`, `FLAG_DISCONTINUITY`).
+    pub flags: u32,
 }
 
-const FLAG_DISCONTINUITY: u32 = 0x1;
-const FLAG_SILENT: u32 = 0x2;
-
-/// Reduces one raw buffer to its statistics. `data` is not read when the buffer is flagged silent.
-pub fn analyze_buffer(format: &StreamFormat, data: &[u8], frames: u32, flags: u32) -> BufferInfo {
-    let silent = flags & FLAG_SILENT != 0;
-    let discontinuity = flags & FLAG_DISCONTINUITY != 0;
-    let peak = if silent {
-        Some(0.0)
-    } else {
-        let usable = (frames as usize)
-            .saturating_mul(format.block_align as usize)
-            .min(data.len());
-        peak_of(format.sample_format, &data[..usable])
-    };
-    BufferInfo {
-        frames,
-        silent,
-        discontinuity,
-        peak,
-    }
-}
-
-fn peak_of(format: SampleFormat, data: &[u8]) -> Option<f32> {
-    let peak = match format {
-        SampleFormat::Float32 => data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).abs())
-            .filter(|v| v.is_finite())
-            .fold(0.0_f32, f32::max),
-        SampleFormat::Pcm16 => {
-            data.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() as f32)
-                .fold(0.0_f32, f32::max)
-                / 32768.0
-        }
-        SampleFormat::Pcm24 => {
-            data.as_chunks::<3>()
-                .0
-                .iter()
-                .map(|b| {
-                    // Sign-extend the 24-bit little-endian sample.
-                    let v = i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8;
-                    v.unsigned_abs() as f32
-                })
-                .fold(0.0_f32, f32::max)
-                / 8_388_608.0
-        }
-        SampleFormat::Pcm32 => {
-            data.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]).unsigned_abs() as f32)
-                .fold(0.0_f32, f32::max)
-                / 2_147_483_648.0
-        }
-        SampleFormat::Unsupported => return None,
-    };
-    Some(peak.min(1.0))
-}
-
-/// Bounded operational statistics. Counters only; no audio.
+/// Bounded operational statistics about the source packets. Counters only; no audio.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureStats {
@@ -149,8 +63,8 @@ pub struct CaptureStats {
     pub buffers: u64,
     pub silent_buffers: u64,
     pub discontinuities: u64,
-    /// Peak level (0.0..=1.0) seen since the previous status read; `None` when the
-    /// sample format is not interpreted or nothing arrived yet.
+    /// Peak level (0.0..=1.0) of the mono mix since the previous status read; `None` until
+    /// a packet has arrived.
     pub level: Option<f32>,
 }
 
@@ -161,19 +75,17 @@ struct StatsAccumulator {
 }
 
 impl StatsAccumulator {
-    fn record(&mut self, b: BufferInfo) {
+    fn record(&mut self, frames: u32, silent: bool, discontinuity: bool, peak: f32) {
         let s = &mut self.stats;
-        s.frames_captured = s.frames_captured.saturating_add(u64::from(b.frames));
+        s.frames_captured = s.frames_captured.saturating_add(u64::from(frames));
         s.buffers = s.buffers.saturating_add(1);
-        if b.silent {
+        if silent {
             s.silent_buffers = s.silent_buffers.saturating_add(1);
         }
-        if b.discontinuity {
+        if discontinuity {
             s.discontinuities = s.discontinuities.saturating_add(1);
         }
-        if let Some(p) = b.peak {
-            self.peak_since_read = Some(self.peak_since_read.map_or(p, |q| q.max(p)));
-        }
+        self.peak_since_read = Some(self.peak_since_read.map_or(peak, |q| q.max(peak)));
     }
 
     /// Returns the counters with the peak since the last call, then resets the peak.
@@ -201,6 +113,8 @@ pub enum ErrorCode {
     EndpointUnavailable,
     StartFailed,
     CaptureFailed,
+    /// The endpoint mix format is unsupported or its metadata is inconsistent.
+    UnsupportedFormat,
     /// A previous worker has not released the device yet; a new capture cannot start.
     ShutdownIncomplete,
     /// Only constructed on non-Windows builds, but part of the frontend contract.
@@ -224,6 +138,31 @@ impl CaptureError {
     }
 }
 
+/// Pipeline diagnostics for the UI. Counters only; never samples.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineStatus {
+    pub input_sample_rate: u32,
+    pub output_sample_rate: u32,
+    pub chunks_produced: u64,
+    pub chunks_consumed: u64,
+    /// Chunks discarded because the consumer fell behind.
+    pub chunks_dropped: u64,
+    pub queue_depth: usize,
+    pub queue_high_water: usize,
+    pub queue_capacity: usize,
+    /// Consumed chunks that were announced as following dropped audio.
+    pub loss_markers: u64,
+    pub discontinuity_markers: u64,
+    /// Must stay 0: chunks that arrived out of order.
+    pub order_violations: u64,
+    pub resets: u64,
+    pub sanitized_samples: u64,
+    pub resampler_latency_ms: f32,
+    /// The consumer has taken at least one chunk.
+    pub consumer_active: bool,
+}
+
 /// Everything the frontend may see about a capture.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -231,22 +170,28 @@ pub struct CaptureStatus {
     pub state: CaptureState,
     pub format: Option<StreamFormat>,
     pub stats: CaptureStats,
+    pub pipeline: Option<PipelineStatus>,
     pub error: Option<CaptureError>,
+}
+
+/// What the worker thread reports while a source runs.
+pub trait SourceEvents {
+    /// Called once with the endpoint mix format, before the stream starts. An error (for
+    /// example an unsupported format) must make the source stop and return it.
+    fn prepare(&mut self, format: &SourceFormat) -> Result<(), CaptureError>;
+    /// The stream is running.
+    fn ready(&mut self);
+    /// One packet of audio.
+    fn packet(&mut self, packet: Packet<'_>);
 }
 
 /// A capture backend. The real one talks to WASAPI; tests use fakes.
 /// It runs entirely on the worker thread that calls `run`, so it may own non-`Send` COM objects.
 pub trait CaptureSource: Send + 'static {
-    /// Acquires the device, calls `ready` once the stream is running (or returns an
-    /// error before that), then delivers buffers to `on_buffer` until `stop` is set.
-    fn run(
-        &mut self,
-        stop: &AtomicBool,
-        ready: &dyn Fn(StreamFormat),
-        on_buffer: &mut dyn FnMut(BufferInfo),
-    ) -> Result<(), CaptureError>;
+    /// Acquires the device, reports through `events`, and delivers packets until `stop` is set.
+    fn run(&mut self, stop: &AtomicBool, events: &mut dyn SourceEvents)
+    -> Result<(), CaptureError>;
 }
-
 type SourceFactory = dyn Fn(DeviceSelection) -> Box<dyn CaptureSource> + Send + Sync;
 
 /// Data of one capture session. A worker only ever writes to its own `Session`, so a
@@ -255,11 +200,43 @@ struct Session {
     data: Mutex<SessionData>,
 }
 
+/// Read-only views of a session's pipeline, kept for status reports.
+struct PipelineHandles {
+    queue: Arc<ChunkQueue>,
+    consumer: DiscardStats,
+    counters: PipelineCounters,
+}
+
+impl PipelineHandles {
+    fn status(&self) -> PipelineStatus {
+        let q = self.queue.stats();
+        let c = self.consumer.snapshot();
+        PipelineStatus {
+            input_sample_rate: self.counters.input_sample_rate,
+            output_sample_rate: self.counters.output_sample_rate,
+            chunks_produced: self.counters.chunks_produced,
+            chunks_consumed: c.chunks,
+            chunks_dropped: q.dropped,
+            queue_depth: q.depth,
+            queue_high_water: q.high_water,
+            queue_capacity: q.capacity,
+            loss_markers: c.loss_markers,
+            discontinuity_markers: c.discontinuity_markers,
+            order_violations: c.order_violations,
+            resets: self.counters.resets,
+            sanitized_samples: self.counters.sanitized_samples,
+            resampler_latency_ms: self.counters.resampler_latency_ms,
+            consumer_active: c.chunks > 0,
+        }
+    }
+}
+
 struct SessionData {
     state: CaptureState,
     format: Option<StreamFormat>,
     error: Option<CaptureError>,
     acc: StatsAccumulator,
+    pipeline: Option<PipelineHandles>,
 }
 
 impl Session {
@@ -270,6 +247,7 @@ impl Session {
                 format: None,
                 error: None,
                 acc: StatsAccumulator::default(),
+                pipeline: None,
             }),
         })
     }
@@ -364,6 +342,7 @@ impl CaptureController {
             let (tx, rx) = sync_channel::<Result<(), CaptureError>>(1);
             let join = spawn_worker(
                 Arc::clone(&self.factory),
+                id,
                 selection,
                 session,
                 Arc::clone(&stop),
@@ -461,8 +440,9 @@ impl CaptureController {
         };
         CaptureStatus {
             state,
-            format: data.format,
+            format: data.format.clone(),
             stats: data.acc.read(),
+            pipeline: data.pipeline.as_ref().map(PipelineHandles::status),
             error,
         }
     }
@@ -545,8 +525,72 @@ fn reap_finished_active(inner: &mut Inner) {
     }
 }
 
+/// Worker-side receiver of source events: owns this session's pipeline and consumer thread.
+struct SessionSink {
+    session: Arc<Session>,
+    session_id: u64,
+    tx: SyncSender<Result<(), CaptureError>>,
+    ready_sent: bool,
+    pipeline: Option<Pipeline>,
+    consumer: Option<ConsumerRunner>,
+}
+
+impl SourceEvents for SessionSink {
+    fn prepare(&mut self, format: &SourceFormat) -> Result<(), CaptureError> {
+        let queue = Arc::new(ChunkQueue::new(QUEUE_CAPACITY_CHUNKS));
+        // Unsupported or inconsistent formats are rejected here, before any audio is read.
+        let pipeline = Pipeline::new(*format, self.session_id, Arc::clone(&queue))
+            .map_err(|e| CaptureError::new(ErrorCode::UnsupportedFormat, e.to_string()))?;
+        let (consumer, stats) = DiscardConsumer::new();
+        let runner = ConsumerRunner::spawn(Arc::clone(&queue), consumer).map_err(|e| {
+            CaptureError::new(
+                ErrorCode::StartFailed,
+                format!("cannot start the audio consumer: {e}"),
+            )
+        })?;
+        {
+            let mut d = lock(&self.session.data);
+            d.format = Some(StreamFormat::from(format));
+            d.pipeline = Some(PipelineHandles {
+                queue,
+                consumer: stats,
+                counters: pipeline.counters(),
+            });
+        }
+        self.pipeline = Some(pipeline);
+        self.consumer = Some(runner);
+        Ok(())
+    }
+
+    fn ready(&mut self) {
+        lock(&self.session.data).state = CaptureState::Capturing;
+        self.ready_sent = true;
+        let _ = self.tx.send(Ok(()));
+    }
+
+    fn packet(&mut self, packet: Packet<'_>) {
+        let Some(pipeline) = self.pipeline.as_mut() else {
+            return;
+        };
+        let before = pipeline.counters().source_frames;
+        let peak = pipeline.push_packet(packet.data, packet.frames, packet.flags);
+        let counters = pipeline.counters();
+        let mut d = lock(&self.session.data);
+        d.acc.record(
+            (counters.source_frames - before) as u32,
+            packet.flags & FLAG_SILENT != 0,
+            packet.flags & FLAG_DISCONTINUITY != 0,
+            peak,
+        );
+        if let Some(h) = d.pipeline.as_mut() {
+            h.counters = counters;
+        }
+    }
+}
+
 fn spawn_worker(
     factory: Arc<SourceFactory>,
+    session_id: u64,
     selection: DeviceSelection,
     session: Arc<Session>,
     stop: Arc<AtomicBool>,
@@ -556,23 +600,28 @@ fn spawn_worker(
         .name("vozvi-loopback".into())
         .spawn(move || {
             let mut source = factory(selection);
-            let ready_sent = AtomicBool::new(false);
-            let ready = |format: StreamFormat| {
-                {
-                    let mut d = lock(&session.data);
-                    d.state = CaptureState::Capturing;
-                    d.format = Some(format);
-                }
-                ready_sent.store(true, Ordering::SeqCst);
-                let _ = tx.send(Ok(()));
+            let mut sink = SessionSink {
+                session: Arc::clone(&session),
+                session_id,
+                tx,
+                ready_sent: false,
+                pipeline: None,
+                consumer: None,
             };
-            let mut on_buffer = |b: BufferInfo| lock(&session.data).acc.record(b);
-            let result = source.run(&stop, &ready, &mut on_buffer);
+            let result = source.run(&stop, &mut sink);
+            // Release the consumer thread and any queued audio before reporting the outcome.
+            let SessionSink {
+                tx,
+                ready_sent,
+                consumer,
+                ..
+            } = sink;
+            drop(consumer);
             let mut d = lock(&session.data);
             match result {
                 Ok(()) => {
                     d.state = CaptureState::Idle;
-                    if !ready_sent.load(Ordering::SeqCst) {
+                    if !ready_sent {
                         let _ = tx.send(Err(CaptureError::new(
                             ErrorCode::StartFailed,
                             "the capture stopped before the stream was ready",
@@ -580,7 +629,7 @@ fn spawn_worker(
                     }
                 }
                 Err(e) => {
-                    if !ready_sent.load(Ordering::SeqCst) {
+                    if !ready_sent {
                         let _ = tx.send(Err(e.clone()));
                     }
                     d.state = CaptureState::Error;
@@ -618,8 +667,7 @@ impl CaptureSource for UnsupportedSource {
     fn run(
         &mut self,
         _stop: &AtomicBool,
-        _ready: &dyn Fn(StreamFormat),
-        _on_buffer: &mut dyn FnMut(BufferInfo),
+        _events: &mut dyn SourceEvents,
     ) -> Result<(), CaptureError> {
         Err(CaptureError::new(
             ErrorCode::UnsupportedPlatform,
@@ -630,12 +678,10 @@ impl CaptureSource for UnsupportedSource {
 
 #[cfg(windows)]
 mod wasapi {
-    use super::{
-        BufferInfo, CaptureError, CaptureSource, ErrorCode, SampleFormat, StreamFormat,
-        analyze_buffer,
-    };
+    use super::{CaptureError, CaptureSource, ErrorCode, Packet, SourceEvents};
     use crate::audio_devices::DeviceSelection;
     use crate::audio_devices::native::{ComGuard, ResolveError, resolve_device};
+    use crate::pipeline::format::{SampleKind, SourceFormat};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
     use windows::Win32::Media::Audio::{
@@ -648,6 +694,8 @@ mod wasapi {
     const WAVE_FORMAT_PCM: u16 = 1;
     const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
     const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+    /// `cbSize` of a valid `WAVEFORMATEXTENSIBLE` extension.
+    const EXTENSIBLE_CB_SIZE: u16 = 22;
     const SUBTYPE_PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
     const SUBTYPE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
     /// Requested shared-mode buffer: 200 ms in 100 ns units.
@@ -677,63 +725,90 @@ mod wasapi {
         CaptureError::new(code, e.to_string())
     }
 
-    /// Reads the mix format Windows reports. `p` must point to a valid WAVEFORMATEX.
+    fn unsupported(detail: &str) -> CaptureError {
+        CaptureError::new(ErrorCode::UnsupportedFormat, detail)
+    }
+
+    /// Reads the mix format Windows reports. Anything that is not a plain or extensible
+    /// PCM / IEEE-float layout is rejected instead of being guessed.
     ///
     /// # Safety
-    /// The pointer must be valid for the duration of the call. Fields are read
-    /// unaligned because the structures are packed.
-    unsafe fn read_format(p: *const WAVEFORMATEX) -> StreamFormat {
+    /// `p` must point to a valid `WAVEFORMATEX` (and, when `cbSize` says so, to its
+    /// extensible extension). Fields are read unaligned because the structures are packed.
+    unsafe fn read_format(p: *const WAVEFORMATEX) -> Result<SourceFormat, CaptureError> {
         let tag = unsafe { std::ptr::addr_of!((*p).wFormatTag).read_unaligned() };
         let channels = unsafe { std::ptr::addr_of!((*p).nChannels).read_unaligned() };
         let rate = unsafe { std::ptr::addr_of!((*p).nSamplesPerSec).read_unaligned() };
         let block_align = unsafe { std::ptr::addr_of!((*p).nBlockAlign).read_unaligned() };
         let bits = unsafe { std::ptr::addr_of!((*p).wBitsPerSample).read_unaligned() };
-        let (is_float, is_pcm) = match tag {
-            WAVE_FORMAT_IEEE_FLOAT => (true, false),
-            WAVE_FORMAT_PCM => (false, true),
+        let cb_size = unsafe { std::ptr::addr_of!((*p).cbSize).read_unaligned() };
+
+        let (kind, valid_bits, channel_mask) = match tag {
+            WAVE_FORMAT_IEEE_FLOAT => (SampleKind::Float, bits, None),
+            WAVE_FORMAT_PCM => (SampleKind::Pcm, bits, None),
             WAVE_FORMAT_EXTENSIBLE => {
+                if cb_size < EXTENSIBLE_CB_SIZE {
+                    return Err(unsupported("an extensible format without its extension"));
+                }
                 let ext = p.cast::<WAVEFORMATEXTENSIBLE>();
                 let sub = unsafe { std::ptr::addr_of!((*ext).SubFormat).read_unaligned() };
-                (sub == SUBTYPE_FLOAT, sub == SUBTYPE_PCM)
+                let kind = if sub == SUBTYPE_FLOAT {
+                    SampleKind::Float
+                } else if sub == SUBTYPE_PCM {
+                    SampleKind::Pcm
+                } else {
+                    return Err(unsupported(
+                        "an extensible sub-format other than PCM or float",
+                    ));
+                };
+                // `Samples` is a union; its first member is `wValidBitsPerSample`.
+                let valid = unsafe {
+                    std::ptr::addr_of!((*ext).Samples)
+                        .cast::<u16>()
+                        .read_unaligned()
+                };
+                let mask = unsafe { std::ptr::addr_of!((*ext).dwChannelMask).read_unaligned() };
+                // Drivers sometimes report 0 valid bits, meaning "all container bits".
+                (kind, if valid == 0 { bits } else { valid }, Some(mask))
             }
-            _ => (false, false),
+            _ => {
+                return Err(unsupported(
+                    "a format tag other than PCM, float or extensible",
+                ));
+            }
         };
-        let sample_format = match (is_float, is_pcm, bits) {
-            (true, _, 32) => SampleFormat::Float32,
-            (_, true, 16) => SampleFormat::Pcm16,
-            (_, true, 24) => SampleFormat::Pcm24,
-            (_, true, 32) => SampleFormat::Pcm32,
-            _ => SampleFormat::Unsupported,
-        };
-        StreamFormat {
+        let format = SourceFormat {
             sample_rate: rate,
             channels,
-            sample_format,
+            kind,
+            container_bits: bits,
+            valid_bits,
             block_align,
-        }
+            channel_mask,
+        };
+        format.validate().map_err(|e| unsupported(&e.to_string()))?;
+        Ok(format)
     }
 
     impl CaptureSource for WasapiLoopbackSource {
         fn run(
             &mut self,
             stop: &AtomicBool,
-            ready: &dyn Fn(StreamFormat),
-            on_buffer: &mut dyn FnMut(BufferInfo),
+            events: &mut dyn SourceEvents,
         ) -> Result<(), CaptureError> {
             // COM is initialized on this worker thread and every COM object below is
             // created, used and dropped on it. `_com` is declared first so it is
             // released last, after `capture_loop` has dropped all interfaces.
             let _com =
                 ComGuard::init().map_err(|e| CaptureError::new(ErrorCode::StartFailed, e))?;
-            capture_loop(&self.selection, stop, ready, on_buffer)
+            capture_loop(&self.selection, stop, events)
         }
     }
 
     fn capture_loop(
         selection: &DeviceSelection,
         stop: &AtomicBool,
-        ready: &dyn Fn(StreamFormat),
-        on_buffer: &mut dyn FnMut(BufferInfo),
+        events: &mut dyn SourceEvents,
     ) -> Result<(), CaptureError> {
         // SAFETY (whole function): all calls are Core Audio COM calls on interfaces
         // created on this thread; buffer pointers are used only between GetBuffer and
@@ -746,10 +821,9 @@ mod wasapi {
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(start_error)?;
 
             let mix = client.GetMixFormat().map_err(start_error)?;
+            // Interpret and validate the metadata before the stream is created.
             let format = read_format(mix);
-            // Never interpret bytes under metadata that is not self-consistent.
-            let checked = format.validate();
-            let init = checked.is_ok().then(|| {
+            let init = format.as_ref().ok().map(|_| {
                 client.Initialize(
                     AUDCLNT_SHAREMODE_SHARED,
                     AUDCLNT_STREAMFLAGS_LOOPBACK,
@@ -761,24 +835,26 @@ mod wasapi {
             });
             // `mix` is CoTaskMem-allocated by GetMixFormat and freed exactly once, on this thread.
             CoTaskMemFree(Some(mix.cast()));
-            checked.map_err(|e| CaptureError::new(ErrorCode::StartFailed, e))?;
+            let format = format?;
             if let Some(result) = init {
                 result.map_err(start_error)?;
             }
+            events.prepare(&format)?;
 
             let capture: IAudioCaptureClient = client.GetService().map_err(start_error)?;
             client.Start().map_err(start_error)?;
-            ready(format);
+            events.ready();
 
-            let result = pump(&capture, &format, stop, on_buffer);
+            let result = pump(&capture, &format, stop, events);
             // Always release the stream, whatever ended the loop.
             let _ = client.Stop();
             result
         }
     }
 
-    /// Upper bound for one packet; a larger claimed size means corrupt metadata, not audio.
-    const MAX_PACKET_BYTES: usize = 16 * 1024 * 1024;
+    /// Upper bound for one packet. 1 MiB is over two seconds of 48 kHz stereo float; a larger
+    /// claimed size means corrupt metadata, not audio.
+    const MAX_PACKET_BYTES: usize = 1024 * 1024;
 
     /// Releases an acquired packet exactly once when dropped (pairs with `GetBuffer`).
     struct PacketGuard<'a> {
@@ -797,9 +873,9 @@ mod wasapi {
     /// is silent, so the stop flag is polled on a timer rather than waiting on data.
     unsafe fn pump(
         capture: &IAudioCaptureClient,
-        format: &StreamFormat,
+        format: &SourceFormat,
         stop: &AtomicBool,
-        on_buffer: &mut dyn FnMut(BufferInfo),
+        events: &mut dyn SourceEvents,
     ) -> Result<(), CaptureError> {
         let failed = |e: windows::core::Error| {
             CaptureError::new(
@@ -826,14 +902,18 @@ mod wasapi {
                             "a packet had an implausible size",
                         ));
                     };
-                    let bytes = if data.is_null() || flags & 0x2 != 0 {
+                    let bytes = if data.is_null() || flags & crate::pipeline::FLAG_SILENT != 0 {
                         &[][..]
                     } else {
                         // SAFETY: WASAPI guarantees `frames * nBlockAlign` readable bytes until
                         // ReleaseBuffer; the slice is dropped before `_packet` releases it.
                         unsafe { std::slice::from_raw_parts(data, size) }
                     };
-                    on_buffer(analyze_buffer(format, bytes, frames, flags));
+                    events.packet(Packet {
+                        data: bytes,
+                        frames,
+                        flags,
+                    });
                 }
                 packet = unsafe { capture.GetNextPacketSize() }.map_err(failed)?;
             }
@@ -841,153 +921,43 @@ mod wasapi {
         Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::format::SampleKind;
+    use std::f32::consts::PI;
     use std::sync::atomic::AtomicUsize;
 
-    fn fmt(sample_format: SampleFormat, block_align: u16) -> StreamFormat {
-        StreamFormat {
+    fn src_format() -> SourceFormat {
+        SourceFormat {
             sample_rate: 48_000,
             channels: 2,
-            sample_format,
-            block_align,
+            kind: SampleKind::Float,
+            container_bits: 32,
+            valid_bits: 32,
+            block_align: 8,
+            channel_mask: Some(0b11),
         }
     }
 
-    // ---- buffer analysis (deterministic) ----
-
-    #[test]
-    fn float32_peak_is_the_largest_absolute_sample() {
-        let samples: Vec<u8> = [0.1_f32, -0.5, 0.25, 0.0]
-            .iter()
-            .flat_map(|s| s.to_le_bytes())
-            .collect();
-        let info = analyze_buffer(&fmt(SampleFormat::Float32, 8), &samples, 2, 0);
-        assert_eq!(info.frames, 2);
-        assert!(!info.silent && !info.discontinuity);
-        assert!((info.peak.unwrap() - 0.5).abs() < 1e-6);
-    }
-
-    #[test]
-    fn pcm16_pcm24_pcm32_are_normalized_to_unit_range() {
-        let p16: Vec<u8> = [16384_i16, -32768]
-            .iter()
-            .flat_map(|s| s.to_le_bytes())
-            .collect();
-        assert_eq!(
-            analyze_buffer(&fmt(SampleFormat::Pcm16, 4), &p16, 1, 0).peak,
-            Some(1.0)
-        );
-
-        // 24-bit: 0x400000 = half scale, negative full scale = 0x800000.
-        let p24 = [0x00, 0x00, 0x40, 0x00, 0x00, 0x80];
-        let peak24 = analyze_buffer(&fmt(SampleFormat::Pcm24, 6), &p24, 1, 0)
-            .peak
-            .unwrap();
-        assert!((peak24 - 1.0).abs() < 1e-6);
-        let half24 = [0x00, 0x00, 0x40, 0x00, 0x00, 0x00];
-        let h = analyze_buffer(&fmt(SampleFormat::Pcm24, 6), &half24, 1, 0)
-            .peak
-            .unwrap();
-        assert!((h - 0.5).abs() < 1e-6);
-
-        let p32: Vec<u8> = [i32::MAX / 2, 0]
-            .iter()
-            .flat_map(|s| s.to_le_bytes())
-            .collect();
-        let peak32 = analyze_buffer(&fmt(SampleFormat::Pcm32, 8), &p32, 1, 0)
-            .peak
-            .unwrap();
-        assert!((peak32 - 0.5).abs() < 1e-3);
-    }
-
-    #[test]
-    fn silent_flag_skips_the_data_and_reports_zero_level() {
-        // The data would be loud, but a silent buffer must be treated as zeros.
-        let loud: Vec<u8> = [1.0_f32, 1.0]
-            .iter()
-            .flat_map(|s| s.to_le_bytes())
-            .collect();
-        let info = analyze_buffer(&fmt(SampleFormat::Float32, 8), &loud, 1, FLAG_SILENT);
-        assert!(info.silent);
-        assert_eq!(info.peak, Some(0.0));
-    }
-
-    #[test]
-    fn discontinuity_flag_is_reported() {
-        let info = analyze_buffer(&fmt(SampleFormat::Pcm16, 4), &[0; 4], 1, FLAG_DISCONTINUITY);
-        assert!(info.discontinuity && !info.silent);
-    }
-
-    #[test]
-    fn unsupported_format_counts_frames_but_has_no_level() {
-        let info = analyze_buffer(&fmt(SampleFormat::Unsupported, 8), &[1; 8], 1, 0);
-        assert_eq!(info.frames, 1);
-        assert_eq!(info.peak, None);
-    }
-
-    #[test]
-    fn inconsistent_format_metadata_is_rejected() {
-        assert!(fmt(SampleFormat::Float32, 8).validate().is_ok());
-        assert!(
-            fmt(SampleFormat::Float32, 6).validate().is_err(),
-            "block size too small"
-        );
-        assert!(
-            fmt(SampleFormat::Pcm24, 8).validate().is_err(),
-            "24-bit stereo is 6 bytes"
-        );
-        assert!(fmt(SampleFormat::Pcm16, 0).validate().is_err());
-        let mut zero_rate = fmt(SampleFormat::Pcm16, 4);
-        zero_rate.sample_rate = 0;
-        assert!(zero_rate.validate().is_err());
-        let mut zero_ch = fmt(SampleFormat::Pcm16, 4);
-        zero_ch.channels = 0;
-        assert!(zero_ch.validate().is_err());
-        // Unsupported layouts only need a non-zero block size to count frames safely.
-        assert!(fmt(SampleFormat::Unsupported, 12).validate().is_ok());
-    }
-
-    #[test]
-    fn short_or_empty_data_never_reads_out_of_bounds() {
-        // More frames claimed than bytes provided, and no bytes at all.
-        let info = analyze_buffer(&fmt(SampleFormat::Float32, 8), &[0; 4], 100, 0);
-        assert!(info.peak.is_some());
-        assert_eq!(
-            analyze_buffer(&fmt(SampleFormat::Pcm16, 4), &[], 0, 0).peak,
-            Some(0.0)
-        );
-    }
-
-    #[test]
-    fn non_finite_float_samples_are_ignored() {
-        let data: Vec<u8> = [f32::NAN, f32::INFINITY, 0.25, 0.0]
-            .iter()
-            .flat_map(|s| s.to_le_bytes())
-            .collect();
-        let info = analyze_buffer(&fmt(SampleFormat::Float32, 8), &data, 2, 0);
-        assert!((info.peak.unwrap() - 0.25).abs() < 1e-6);
+    /// 480 stereo float32 frames (10 ms at 48 kHz) of a loud 1 kHz tone.
+    fn loud_packet() -> Vec<u8> {
+        (0..480)
+            .flat_map(|i| {
+                let v = 0.8 * (2.0 * PI * 1_000.0 * i as f32 / 48_000.0).sin();
+                [v.to_le_bytes(), v.to_le_bytes()].concat()
+            })
+            .collect()
     }
 
     // ---- statistics accounting ----
 
-    fn buffer(frames: u32, silent: bool, discontinuity: bool, peak: Option<f32>) -> BufferInfo {
-        BufferInfo {
-            frames,
-            silent,
-            discontinuity,
-            peak,
-        }
-    }
-
     #[test]
     fn accumulator_counts_frames_silent_and_discontinuous_buffers() {
         let mut acc = StatsAccumulator::default();
-        acc.record(buffer(480, false, false, Some(0.3)));
-        acc.record(buffer(480, true, false, Some(0.0)));
-        acc.record(buffer(480, false, true, Some(0.7)));
+        acc.record(480, false, false, 0.3);
+        acc.record(480, true, false, 0.0);
+        acc.record(480, false, true, 0.7);
         let s = acc.read();
         assert_eq!(s.frames_captured, 1440);
         assert_eq!(s.buffers, 3);
@@ -999,10 +969,11 @@ mod tests {
     #[test]
     fn level_is_the_peak_since_the_last_read_and_resets() {
         let mut acc = StatsAccumulator::default();
-        acc.record(buffer(1, false, false, Some(0.9)));
+        assert_eq!(acc.read().level, None);
+        acc.record(1, false, false, 0.9);
         assert_eq!(acc.read().level, Some(0.9));
         assert_eq!(acc.read().level, None);
-        acc.record(buffer(1, false, false, Some(0.1)));
+        acc.record(1, false, false, 0.1);
         assert_eq!(acc.read().level, Some(0.1));
     }
 
@@ -1010,24 +981,30 @@ mod tests {
     fn counters_saturate_instead_of_overflowing() {
         let mut acc = StatsAccumulator::default();
         acc.stats.frames_captured = u64::MAX - 1;
-        acc.record(buffer(u32::MAX, false, false, None));
+        acc.record(u32::MAX, false, false, 0.0);
         assert_eq!(acc.read().frames_captured, u64::MAX);
     }
 
     #[test]
-    fn stats_serialize_without_any_audio_field() {
-        let json = serde_json::to_value(CaptureStatus {
+    fn the_status_contract_contains_only_counters_and_labels() {
+        let st = CaptureStatus {
             state: CaptureState::Capturing,
-            format: Some(fmt(SampleFormat::Float32, 8)),
+            format: Some(StreamFormat::from(&src_format())),
             stats: CaptureStats::default(),
+            pipeline: None,
             error: None,
-        })
-        .unwrap();
+        };
+        let json = serde_json::to_value(&st).unwrap();
         assert_eq!(json["state"], "capturing");
         assert_eq!(json["format"]["sampleFormat"], "float32");
-        assert!(json["format"].get("blockAlign").is_none());
-        let keys: Vec<_> = json["stats"].as_object().unwrap().keys().cloned().collect();
-        for k in &keys {
+        let top: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+        for k in &top {
+            assert!(
+                ["state", "format", "stats", "pipeline", "error"].contains(&k.as_str()),
+                "{k}"
+            );
+        }
+        for k in json["stats"].as_object().unwrap().keys() {
             assert!(
                 [
                     "framesCaptured",
@@ -1041,22 +1018,23 @@ mod tests {
             );
         }
     }
-
     // ---- lifecycle with fake sources (no hardware) ----
 
     #[derive(Clone)]
     enum Behavior {
-        /// Delivers one loud buffer per tick until stopped.
+        /// Delivers one loud 10 ms packet per tick until stopped.
         Tick,
         /// Starts, then delivers nothing (a silent device) until stopped.
         Quiet,
         /// Fails before the stream is ready.
         FailToStart(ErrorCode),
-        /// Becomes ready, delivers one buffer, then fails.
+        /// Reports a format that cannot be interpreted.
+        BadFormat,
+        /// Becomes ready, delivers one packet, then fails.
         FailWhileRunning,
         /// Blocks before becoming ready until `gate` is released. With `honor_stop` a stop
         /// request ends it early; without it, it behaves like an unresponsive driver call that
-        /// ignores stop until released. `late_buffer` delivers one buffer right after the gate.
+        /// ignores stop until released. `late_buffer` delivers one packet right after the gate.
         Gated {
             gate: Arc<AtomicBool>,
             honor_stop: bool,
@@ -1077,12 +1055,19 @@ mod tests {
         }
     }
 
+    fn deliver(events: &mut dyn SourceEvents, data: &[u8]) {
+        events.packet(Packet {
+            data,
+            frames: 480,
+            flags: 0,
+        });
+    }
+
     impl CaptureSource for Fake {
         fn run(
             &mut self,
             stop: &AtomicBool,
-            ready: &dyn Fn(StreamFormat),
-            on_buffer: &mut dyn FnMut(BufferInfo),
+            events: &mut dyn SourceEvents,
         ) -> Result<(), CaptureError> {
             if let Behavior::FailToStart(code) = &self.behavior {
                 return Err(CaptureError::new(*code, "simulated start failure"));
@@ -1090,6 +1075,12 @@ mod tests {
             let now = self.live.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_live.fetch_max(now, Ordering::SeqCst);
             let _guard = LiveGuard(Arc::clone(&self.live));
+            let mut format = src_format();
+            if matches!(self.behavior, Behavior::BadFormat) {
+                format.block_align = 6; // inconsistent with 2 x float32
+            }
+            events.prepare(&format)?;
+            let packet = loud_packet();
             if let Behavior::Gated {
                 gate,
                 honor_stop,
@@ -1103,12 +1094,12 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 if *late_buffer {
-                    on_buffer(buffer(7777, false, false, Some(0.9)));
+                    deliver(events, &packet);
                 }
             }
-            ready(fmt(SampleFormat::Float32, 8));
+            events.ready();
             if matches!(self.behavior, Behavior::FailWhileRunning) {
-                on_buffer(buffer(480, false, false, Some(0.5)));
+                deliver(events, &packet);
                 return Err(CaptureError::new(
                     ErrorCode::CaptureFailed,
                     "simulated device loss",
@@ -1117,13 +1108,12 @@ mod tests {
             while !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(2));
                 if matches!(self.behavior, Behavior::Tick) {
-                    on_buffer(buffer(480, false, false, Some(0.8)));
+                    deliver(events, &packet);
                 }
             }
             Ok(())
         }
     }
-
     fn controller(behavior: Behavior) -> (CaptureController, Arc<AtomicUsize>) {
         let live = Arc::new(AtomicUsize::new(0));
         let l = Arc::clone(&live);
@@ -1175,6 +1165,24 @@ mod tests {
             },
             gate,
         )
+    }
+
+    /// Starts again as soon as a finished previous worker has been reaped. The worker's own
+    /// resource gauge drops slightly before its thread is joinable, so retry on
+    /// `ShutdownIncomplete` instead of racing it.
+    fn start_when_released(c: &CaptureController) -> CaptureStatus {
+        let mut last = None;
+        for _ in 0..500 {
+            match c.start(DeviceSelection::SystemDefault) {
+                Ok(s) => return s,
+                Err(e) if e.code == ErrorCode::ShutdownIncomplete => {
+                    last = Some(e);
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+                Err(e) => panic!("unexpected start error: {e:?}"),
+            }
+        }
+        panic!("the previous worker was never released: {last:?}");
     }
 
     fn phase_is_starting(c: &CaptureController) -> bool {
@@ -1428,7 +1436,7 @@ mod tests {
         // The driver finally returns: the worker ends, is reaped, and a new capture works.
         gate.store(true, Ordering::SeqCst);
         assert!(wait_until(|| live.load(Ordering::SeqCst) == 0));
-        let again = c.start(DeviceSelection::SystemDefault).unwrap();
+        let again = start_when_released(&c);
         assert_eq!(again.state, CaptureState::Capturing);
         c.stop();
     }
@@ -1441,7 +1449,7 @@ mod tests {
         assert!(c.start(DeviceSelection::SystemDefault).is_err());
         gate.store(true, Ordering::SeqCst);
         assert!(wait_until(|| live.load(Ordering::SeqCst) == 0));
-        c.start(DeviceSelection::SystemDefault).unwrap();
+        start_when_released(&c);
         std::thread::sleep(Duration::from_millis(30));
         let st = c.status();
         assert_eq!(
@@ -1488,6 +1496,93 @@ mod tests {
             c.start(DeviceSelection::SystemDefault).unwrap().state,
             CaptureState::Capturing
         );
+        c.stop();
+    }
+    // ---- pipeline integration through the controller (fake source, no hardware) ----
+
+    #[test]
+    fn a_running_capture_reports_pipeline_rates_and_ordered_consumption() {
+        let (c, live, _max) = timed_controller(vec![Behavior::Tick], LONG, LONG);
+        c.start(DeviceSelection::SystemDefault).unwrap();
+        assert!(wait_until(|| c
+            .status()
+            .pipeline
+            .is_some_and(|p| p.chunks_consumed > 5)));
+        let p = c.status().pipeline.unwrap();
+        assert_eq!(
+            (p.input_sample_rate, p.output_sample_rate),
+            (48_000, 16_000)
+        );
+        assert_eq!(p.queue_capacity, 150);
+        assert!(p.chunks_produced >= p.chunks_consumed);
+        assert_eq!(p.order_violations, 0);
+        assert!(p.consumer_active);
+        assert!(p.resampler_latency_ms > 0.0);
+        let st = c.status();
+        assert_eq!(
+            st.format.as_ref().map(|f| f.sample_format.as_str()),
+            Some("float32")
+        );
+        // The level is the peak since the previous read, so poll until a read lands on audio.
+        assert!(
+            wait_until(|| c.status().stats.level.is_some_and(|l| l > 0.5)),
+            "the loud tone shows in the level"
+        );
+        c.stop();
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        assert!(
+            c.status().pipeline.is_none(),
+            "a stopped capture holds no pipeline"
+        );
+    }
+
+    #[test]
+    fn an_unsupported_format_is_rejected_at_start_and_leaves_nothing_running() {
+        let (c, live, _max) =
+            timed_controller(vec![Behavior::BadFormat, Behavior::Tick], LONG, LONG);
+        let err = c.start(DeviceSelection::SystemDefault).unwrap_err();
+        assert_eq!(err.code, ErrorCode::UnsupportedFormat);
+        assert_eq!(c.status().state, CaptureState::Idle);
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        // The controller stays usable.
+        assert_eq!(
+            c.start(DeviceSelection::SystemDefault).unwrap().state,
+            CaptureState::Capturing
+        );
+        c.stop();
+    }
+
+    #[test]
+    fn restart_creates_a_fresh_pipeline_and_consumer() {
+        let (c, _live, _max) = timed_controller(vec![Behavior::Tick], LONG, LONG);
+        c.start(DeviceSelection::SystemDefault).unwrap();
+        assert!(wait_until(|| c
+            .status()
+            .pipeline
+            .is_some_and(|p| p.chunks_consumed > 20)));
+        c.stop();
+        c.start(DeviceSelection::SystemDefault).unwrap();
+        let early = c.status().pipeline.unwrap();
+        assert!(
+            early.chunks_consumed < 20,
+            "counters restarted with the new session"
+        );
+        assert_eq!(early.order_violations, 0);
+        c.stop();
+    }
+
+    #[test]
+    fn a_silent_device_keeps_the_pipeline_idle_without_errors() {
+        let (c, _live, _max) = timed_controller(vec![Behavior::Quiet], LONG, LONG);
+        c.start(DeviceSelection::SystemDefault).unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+        let p = c.status().pipeline.unwrap();
+        assert_eq!(
+            (p.chunks_produced, p.chunks_consumed, p.chunks_dropped),
+            (0, 0, 0)
+        );
+        assert!(!p.consumer_active);
+        assert_eq!(c.status().state, CaptureState::Capturing);
         c.stop();
     }
     // ---- hardware-dependent (ignored by default) ----

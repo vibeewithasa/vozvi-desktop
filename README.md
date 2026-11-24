@@ -12,7 +12,7 @@ Vozvi desktop application: interview assistance through output-audio capture, lo
 
 ## Status
 
-Foundation (F0) is complete and F1-01 adds Windows audio **output device discovery and selection** and F1-02 a **diagnostic WASAPI Loopback capture** with explicit start/stop (see [docs/AUDIO_DEVICES.md](docs/AUDIO_DEVICES.md)) next to the English/Spanish localization baseline. A single "Vozvi" window queries the Rust backend (`app_info`) and lists playback devices. The capture only reports counters: audio is never stored, uploaded or sent to the UI, and there is no STT, SQLite, AI connector or authentication. F1-03 to F1-06 are not implemented.
+Foundation (F0) is complete and F1-01 adds Windows audio **output device discovery and selection** F1-02 a **diagnostic WASAPI Loopback capture** with explicit start/stop (see [docs/AUDIO_DEVICES.md](docs/AUDIO_DEVICES.md)) and F1-03 a **bounded 16 kHz mono processing pipeline** (see [docs/AUDIO_PIPELINE.md](docs/AUDIO_PIPELINE.md)) next to the English/Spanish localization baseline. A single "Vozvi" window queries the Rust backend (`app_info`) and lists playback devices. The capture only reports counters: audio is never stored, uploaded or sent to the UI, and there is no STT, SQLite, AI connector or authentication. F1-04 to F1-06 are not implemented.
 
 ## Localization
 
@@ -53,6 +53,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks on a Windows runner for pul
 
 - [Architecture](docs/ARCHITECTURE.md): implemented versus planned, audio and privacy contract.
 - [Security](docs/SECURITY.md): known issues (including the CSP), data boundaries, acceptance criteria.
+- [Audio pipeline](docs/AUDIO_PIPELINE.md): normalization, resampling, bounded queue and consumer interface (F1-03).
 - [Audio devices](docs/AUDIO_DEVICES.md): output device discovery and selection (F1-01), contract and manual verification.: commands, coverage, manual checklist.
 - [Git workflow](docs/GIT_WORKFLOW.md): branch and PR policy, local safeguard, secret-review checklist.
 - [STT benchmark protocol](docs/STT_BENCHMARK.md): how local STT candidates will be compared (protocol only).

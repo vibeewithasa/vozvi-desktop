@@ -19,6 +19,7 @@ const ERROR_TEXT: Record<CaptureErrorCode, MessageKey> = {
   endpointUnavailable: "captureErrorEndpoint",
   startFailed: "captureErrorStart",
   captureFailed: "captureErrorFailed",
+  unsupportedFormat: "captureErrorFormat",
   shutdownIncomplete: "captureErrorShutdown",
   unsupportedPlatform: "captureErrorUnsupported",
 };
@@ -86,6 +87,7 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
 
   const stats = status?.stats;
   const format = status?.format;
+  const pipeline = status?.pipeline;
 
   return (
     <section aria-labelledby="capture-heading" className="capture">
@@ -116,6 +118,33 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
           <li>{t("captureFrames", { count: stats.framesCaptured })}</li>
           <li>{t("captureSilent", { count: stats.silentBuffers })}</li>
           <li>{t("captureDiscontinuities", { count: stats.discontinuities })}</li>
+          {pipeline && (
+            <>
+              <li>
+                {t("pipelineRates", {
+                  input: pipeline.inputSampleRate,
+                  output: pipeline.outputSampleRate,
+                })}
+              </li>
+              <li>
+                {t("pipelineQueue", {
+                  depth: pipeline.queueDepth,
+                  capacity: pipeline.queueCapacity,
+                  peak: pipeline.queueHighWater,
+                })}
+              </li>
+              <li>{t("pipelineDropped", { count: pipeline.chunksDropped })}</li>
+              <li>
+                {t(pipeline.consumerActive ? "pipelineConsumerActive" : "pipelineConsumerWaiting")}
+              </li>
+              <li>{t("pipelineResets", { count: pipeline.resets })}</li>
+              <li>
+                {t("pipelineProblems", {
+                  count: pipeline.orderViolations + pipeline.sanitizedSamples,
+                })}
+              </li>
+            </>
+          )}
           <li>
             {stats.level === null ? (
               t("captureLevelUnavailable")

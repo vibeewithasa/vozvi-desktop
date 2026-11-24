@@ -15,13 +15,33 @@ const idle: CaptureStatus = {
   state: "idle",
   format: null,
   stats: { framesCaptured: 0, buffers: 0, silentBuffers: 0, discontinuities: 0, level: null },
+  pipeline: null,
   error: null,
+};
+
+const pipelineStatus = {
+  inputSampleRate: 48000,
+  outputSampleRate: 16000,
+  chunksProduced: 120,
+  chunksConsumed: 118,
+  chunksDropped: 4,
+  queueDepth: 2,
+  queueHighWater: 9,
+  queueCapacity: 150,
+  lossMarkers: 1,
+  discontinuityMarkers: 0,
+  orderViolations: 0,
+  resets: 3,
+  sanitizedSamples: 0,
+  resamplerLatencyMs: 15,
+  consumerActive: true,
 };
 
 const capturing = (frames: number, level: number | null = 0.4): CaptureStatus => ({
   state: "capturing",
   format: { sampleRate: 48000, channels: 2, sampleFormat: "float32" },
   stats: { framesCaptured: frames, buffers: 3, silentBuffers: 1, discontinuities: 2, level },
+  pipeline: { ...pipelineStatus },
   error: null,
 });
 
@@ -94,11 +114,33 @@ describe("CapturePanel", () => {
     expect((screen.getByLabelText("Signal level") as HTMLMeterElement).value).toBe(0.5);
   });
 
-  it("explains when no level is available for the sample format", async () => {
+  it("shows non-sensitive pipeline diagnostics", async () => {
+    backend({ start_capture: () => capturing(0, null), capture_status: () => capturing(5) });
+    mount();
+    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
+    expect(await screen.findByText("Processing: 48000 Hz to 16000 Hz mono", {}, { timeout: 3000 })).toBeTruthy();
+    expect(screen.getByText("Queue: 2 of 150 chunks (peak 9)")).toBeTruthy();
+    expect(screen.getByText("Dropped chunks: 4")).toBeTruthy();
+    expect(screen.getByText("Diagnostic consumer: receiving audio")).toBeTruthy();
+    expect(screen.getByText("Resets after gaps: 3")).toBeTruthy();
+    expect(screen.getByText("Processing problems: 0")).toBeTruthy();
+  });
+
+  it("shows when the consumer is still waiting and counts processing problems", async () => {
+    const status = capturing(5);
+    status.pipeline = { ...pipelineStatus, consumerActive: false, orderViolations: 2, sanitizedSamples: 3 };
+    backend({ start_capture: () => capturing(0, null), capture_status: () => status });
+    mount();
+    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
+    expect(await screen.findByText("Diagnostic consumer: waiting for audio", {}, { timeout: 3000 })).toBeTruthy();
+    expect(screen.getByText("Processing problems: 5")).toBeTruthy();
+  });
+
+  it("explains when no audio has arrived since the last update", async () => {
     backend({ start_capture: () => capturing(0, null), capture_status: () => capturing(5, null) });
     mount();
     await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
-    expect(await screen.findByText(/Signal level is not available/, {}, { timeout: 3000 })).toBeTruthy();
+    expect(await screen.findByText(/No audio has arrived since the last update/, {}, { timeout: 3000 })).toBeTruthy();
   });
 
   it("stops and returns to idle, calling stop exactly once", async () => {
@@ -123,6 +165,7 @@ describe("CapturePanel", () => {
     ["alreadyRunning", "A capture is already running."],
     ["startFailed", "Capture could not start. Try another output device."],
     ["shutdownIncomplete", "The previous capture has not released the audio device yet. Wait a moment and try again."],
+    ["unsupportedFormat", "This output device uses an audio format Vozvi cannot process yet."],
     ["unsupportedPlatform", "Audio capture is only supported on Windows."],
   ])("shows a localized recoverable error for %s without activating", async (code, message) => {
     backend({ start_capture: () => { throw { code, detail: "x" }; } });
@@ -177,5 +220,8 @@ describe("CapturePanel", () => {
     await userEvent.keyboard("{Enter}");
     expect(await screen.findByText("Capturando la salida de audio")).toBeTruthy();
     expect(await screen.findByText(/Fotogramas capturados/, {}, { timeout: 3000 })).toBeTruthy();
+    expect(screen.getByText("Procesamiento: 48000 Hz a 16000 Hz mono")).toBeTruthy();
+    expect(screen.getByText("Cola: 2 de 150 fragmentos (máximo 9)")).toBeTruthy();
+    expect(screen.getByText("Consumidor de diagnóstico: recibiendo audio")).toBeTruthy();
   });
 });
