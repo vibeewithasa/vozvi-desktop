@@ -255,7 +255,7 @@ pub(crate) mod native {
         }
     }
 
-    fn endpoint_id(device: &IMMDevice) -> windows::core::Result<String> {
+    pub(crate) fn endpoint_id(device: &IMMDevice) -> windows::core::Result<String> {
         // SAFETY: GetId returns a CoTaskMem-allocated string that we free below.
         unsafe {
             let raw = device.GetId()?;
@@ -265,7 +265,7 @@ pub(crate) mod native {
         }
     }
 
-    fn friendly_name(device: &IMMDevice) -> windows::core::Result<String> {
+    pub(crate) fn friendly_name(device: &IMMDevice) -> windows::core::Result<String> {
         // SAFETY: read-only property store access on a valid device.
         unsafe {
             let store = device.OpenPropertyStore(STGM_READ)?;

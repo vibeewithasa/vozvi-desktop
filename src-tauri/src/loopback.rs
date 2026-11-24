@@ -128,9 +128,65 @@ pub enum ErrorCode {
     /// The selected endpoint ID is malformed or is not an output (render) endpoint. Never
     /// retried and never replaced by another device.
     InvalidEndpoint,
+    /// WASAPI reported that the device was invalidated (unplugged, disabled, reconfigured or
+    /// the audio service restarted). The one capture failure that automatic recovery handles.
+    DeviceLost,
     /// Only constructed on non-Windows builds, but part of the frontend contract.
     #[cfg_attr(windows, allow(dead_code))]
     UnsupportedPlatform,
+}
+
+impl ErrorCode {
+    /// Whether automatic recovery may retry after this error: only conditions that are about
+    /// the device being temporarily absent or invalidated. Unsupported formats, invalid
+    /// endpoints, unclassified failures, incomplete cleanup and everything else are never
+    /// retried automatically.
+    pub fn is_device_related(self) -> bool {
+        matches!(
+            self,
+            ErrorCode::DeviceLost | ErrorCode::EndpointUnavailable | ErrorCode::NoDefaultDevice
+        )
+    }
+}
+
+// HRESULTs from audioclient.h, compared by value (never by message text).
+const AUDCLNT_E_UNSUPPORTED_FORMAT: i32 = 0x8889_0008_u32 as i32;
+const AUDCLNT_E_DEVICE_INVALIDATED: i32 = 0x8889_0004_u32 as i32;
+const AUDCLNT_E_RESOURCES_INVALIDATED: i32 = 0x8889_0026_u32 as i32;
+const AUDCLNT_E_SERVICE_NOT_RUNNING: i32 = 0x8889_0010_u32 as i32;
+
+/// Maps a WASAPI failure to an error code by its HRESULT. The documented device-invalidation
+/// conditions (device invalidated, resources invalidated, audio service not running) become
+/// `DeviceLost`; an unsupported format stays one; everything else uses `fallback`.
+pub(crate) fn classify_hresult(hr: i32, fallback: ErrorCode) -> ErrorCode {
+    match hr {
+        AUDCLNT_E_DEVICE_INVALIDATED
+        | AUDCLNT_E_RESOURCES_INVALIDATED
+        | AUDCLNT_E_SERVICE_NOT_RUNNING => ErrorCode::DeviceLost,
+        AUDCLNT_E_UNSUPPORTED_FORMAT => ErrorCode::UnsupportedFormat,
+        _ => fallback,
+    }
+}
+
+/// Error code for a failed endpoint resolution.
+pub(crate) fn resolve_error_code(e: &crate::audio_devices::ResolveError) -> ErrorCode {
+    use crate::audio_devices::ResolveError;
+    match e {
+        ResolveError::NoDefault => ErrorCode::NoDefaultDevice,
+        ResolveError::EndpointNotFound | ResolveError::EndpointInactive => {
+            ErrorCode::EndpointUnavailable
+        }
+        ResolveError::MalformedId | ResolveError::NotRenderEndpoint => ErrorCode::InvalidEndpoint,
+        ResolveError::Api(_) => ErrorCode::StartFailed,
+    }
+}
+
+/// The render endpoint a segment actually opened. `id` stays inside the native layer: it is
+/// never serialized and never shown; `name` is the friendly name the device list already shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedOutput {
+    pub id: String,
+    pub name: String,
 }
 
 /// Recoverable capture error. `detail` is English, developer-facing and holds no audio or device IDs.
@@ -230,6 +286,9 @@ pub struct CaptureStatus {
     pub pipeline: Option<PipelineStatus>,
     pub error: Option<CaptureError>,
     pub cleanup: Cleanup,
+    /// The endpoint the segment opened. Private to the native layer: skipped by serde.
+    #[serde(skip)]
+    pub endpoint: Option<ResolvedOutput>,
 }
 
 /// Identity of the segment to start. The engine never reuses or invents these.
@@ -247,6 +306,8 @@ pub struct SegmentSpec {
 
 /// What the worker thread reports while a source runs.
 pub trait SourceEvents {
+    /// Called once with the render endpoint the source resolved and opened, before `prepare`.
+    fn resolved(&mut self, output: ResolvedOutput);
     /// Called once with the endpoint mix format, before the stream starts. An error (for
     /// example an unsupported format) must make the source stop and return it.
     fn prepare(&mut self, format: &SourceFormat) -> Result<(), CaptureError>;
@@ -310,6 +371,8 @@ struct SegmentData {
     pipeline: Option<PipelineHandles>,
     /// The device is released but the consumer thread has not returned yet.
     consumer_pending: bool,
+    /// The endpoint this segment opened (private).
+    endpoint: Option<ResolvedOutput>,
 }
 
 impl SegmentData {
@@ -347,6 +410,7 @@ impl Segment {
                 acc: StatsAccumulator::default(),
                 pipeline: None,
                 consumer_pending: false,
+                endpoint: None,
             }),
         })
     }
@@ -684,6 +748,7 @@ fn status_of(inner: &Inner) -> CaptureStatus {
         pipeline: data.pipeline.as_ref().map(PipelineHandles::status),
         error,
         cleanup,
+        endpoint: data.endpoint.clone(),
     }
 }
 
@@ -726,6 +791,10 @@ struct SegmentSink {
 }
 
 impl SourceEvents for SegmentSink {
+    fn resolved(&mut self, output: ResolvedOutput) {
+        lock(&self.segment.data).endpoint = Some(output);
+    }
+
     fn prepare(&mut self, format: &SourceFormat) -> Result<(), CaptureError> {
         let queue = Arc::new(ChunkQueue::new(QUEUE_CAPACITY_CHUNKS));
         // Unsupported or inconsistent formats are rejected here, before any audio is read.
@@ -897,9 +966,14 @@ impl CaptureSource for UnsupportedSource {
 
 #[cfg(windows)]
 mod wasapi {
-    use super::{CaptureError, CaptureSource, ErrorCode, Packet, SourceEvents};
+    use super::{
+        CaptureError, CaptureSource, ErrorCode, Packet, ResolvedOutput, SourceEvents,
+        classify_hresult, resolve_error_code,
+    };
     use crate::audio_devices::DeviceSelection;
-    use crate::audio_devices::native::{ComGuard, ResolveError, resolve_device};
+    use crate::audio_devices::native::{
+        ComGuard, ResolveError, endpoint_id, friendly_name, resolve_device,
+    };
     use crate::pipeline::format::{SampleKind, SourceFormat};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -928,23 +1002,13 @@ mod wasapi {
 
     fn start_error(e: windows::core::Error) -> CaptureError {
         CaptureError::new(
-            ErrorCode::StartFailed,
+            classify_hresult(e.code().0, ErrorCode::StartFailed),
             format!("audio client setup failed: {e}"),
         )
     }
 
     fn resolve_error(e: ResolveError) -> CaptureError {
-        let code = match e {
-            ResolveError::NoDefault => ErrorCode::NoDefaultDevice,
-            ResolveError::EndpointNotFound | ResolveError::EndpointInactive => {
-                ErrorCode::EndpointUnavailable
-            }
-            ResolveError::MalformedId | ResolveError::NotRenderEndpoint => {
-                ErrorCode::InvalidEndpoint
-            }
-            ResolveError::Api(_) => ErrorCode::StartFailed,
-        };
-        CaptureError::new(code, e.to_string())
+        CaptureError::new(resolve_error_code(&e), e.to_string())
     }
 
     fn unsupported(detail: &str) -> CaptureError {
@@ -1040,6 +1104,10 @@ mod wasapi {
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(start_error)?;
             // Never falls back to a different device.
             let device = resolve_device(&enumerator, selection).map_err(resolve_error)?;
+            // Tell the controller which endpoint this segment really opened (kept private).
+            if let (Ok(id), Ok(name)) = (endpoint_id(&device), friendly_name(&device)) {
+                events.resolved(ResolvedOutput { id, name });
+            }
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(start_error)?;
 
             let mix = client.GetMixFormat().map_err(start_error)?;
@@ -1078,17 +1146,40 @@ mod wasapi {
     /// claimed size means corrupt metadata, not audio.
     const MAX_PACKET_BYTES: usize = 1024 * 1024;
 
-    /// Releases an acquired packet exactly once when dropped (pairs with `GetBuffer`).
+    /// Releases an acquired packet exactly once. Normal completion calls `release` so a
+    /// `ReleaseBuffer` failure (for example `AUDCLNT_E_DEVICE_INVALIDATED`) is reported instead
+    /// of being swallowed; the `Drop` fallback only runs on an early return or a panic, where
+    /// the original error (or the panic) is what matters.
     struct PacketGuard<'a> {
         capture: &'a IAudioCaptureClient,
         frames: u32,
+        released: bool,
+    }
+
+    impl PacketGuard<'_> {
+        fn release(mut self) -> windows::core::Result<()> {
+            self.released = true;
+            // SAFETY: a packet was acquired with GetBuffer and not yet released.
+            unsafe { self.capture.ReleaseBuffer(self.frames) }
+        }
     }
 
     impl Drop for PacketGuard<'_> {
         fn drop(&mut self) {
-            // SAFETY: a packet was acquired with GetBuffer and not yet released.
-            let _ = unsafe { self.capture.ReleaseBuffer(self.frames) };
+            if !self.released {
+                // SAFETY: a packet was acquired with GetBuffer and not yet released.
+                let _ = unsafe { self.capture.ReleaseBuffer(self.frames) };
+            }
         }
+    }
+
+    /// A failed capture-side call, classified by HRESULT: device invalidation is `DeviceLost`
+    /// (recoverable), everything else a plain `CaptureFailed`.
+    fn read_failed(e: windows::core::Error) -> CaptureError {
+        CaptureError::new(
+            classify_hresult(e.code().0, ErrorCode::CaptureFailed),
+            format!("capture read failed: {e}"),
+        )
     }
 
     /// Reads packets until `stop` is set. Loopback delivers nothing while the device
@@ -1099,36 +1190,34 @@ mod wasapi {
         stop: &AtomicBool,
         events: &mut dyn SourceEvents,
     ) -> Result<(), CaptureError> {
-        let failed = |e: windows::core::Error| {
-            CaptureError::new(
-                ErrorCode::CaptureFailed,
-                format!("capture read failed: {e}"),
-            )
-        };
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(POLL);
-            let mut packet = unsafe { capture.GetNextPacketSize() }.map_err(failed)?;
+            let mut packet = unsafe { capture.GetNextPacketSize() }.map_err(read_failed)?;
             while packet != 0 {
                 let mut data: *mut u8 = std::ptr::null_mut();
                 let mut frames = 0u32;
                 let mut flags = 0u32;
                 unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) }
-                    .map_err(failed)?;
+                    .map_err(read_failed)?;
+                // From here the packet is always released, even on early return or panic.
+                let guard = PacketGuard {
+                    capture,
+                    frames,
+                    released: false,
+                };
+                let size = (frames as usize).checked_mul(usize::from(format.block_align));
+                let Some(size) = size.filter(|s| *s <= MAX_PACKET_BYTES) else {
+                    return Err(CaptureError::new(
+                        ErrorCode::CaptureFailed,
+                        "a packet had an implausible size",
+                    ));
+                };
                 {
-                    // From here the packet is always released, even on early return or panic.
-                    let _packet = PacketGuard { capture, frames };
-                    let size = (frames as usize).checked_mul(usize::from(format.block_align));
-                    let Some(size) = size.filter(|s| *s <= MAX_PACKET_BYTES) else {
-                        return Err(CaptureError::new(
-                            ErrorCode::CaptureFailed,
-                            "a packet had an implausible size",
-                        ));
-                    };
                     let bytes = if data.is_null() || flags & crate::pipeline::FLAG_SILENT != 0 {
                         &[][..]
                     } else {
                         // SAFETY: WASAPI guarantees `frames * nBlockAlign` readable bytes until
-                        // ReleaseBuffer; the slice is dropped before `_packet` releases it.
+                        // ReleaseBuffer; the slice is dropped before the guard releases it.
                         unsafe { std::slice::from_raw_parts(data, size) }
                     };
                     events.packet(Packet {
@@ -1137,7 +1226,8 @@ mod wasapi {
                         flags,
                     });
                 }
-                packet = unsafe { capture.GetNextPacketSize() }.map_err(failed)?;
+                guard.release().map_err(read_failed)?;
+                packet = unsafe { capture.GetNextPacketSize() }.map_err(read_failed)?;
             }
         }
         Ok(())
@@ -1216,6 +1306,7 @@ pub(crate) mod tests {
             pipeline: None,
             error: None,
             cleanup: Cleanup::Clean,
+            endpoint: None,
         };
         let json = serde_json::to_value(&st).unwrap();
         assert_eq!(json["state"], "capturing");

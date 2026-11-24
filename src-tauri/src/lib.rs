@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 mod audio_devices;
+mod device_events;
 mod loopback;
 mod pipeline;
 mod session;
@@ -103,9 +104,24 @@ fn capture_status(capture: tauri::State<'_, Capture>) -> session::SessionStatus 
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let capture: Capture = std::sync::Arc::new(session::system_controller());
+    let capture: Capture = session::system_controller();
+    let for_monitor = Capture::clone(&capture);
     tauri::Builder::default()
         .manage(capture)
+        .setup(move |app| {
+            use tauri::Emitter;
+            // Output-device change notifications. The monitor thread (not the Core Audio
+            // callback) tells the session controller and the frontend that something changed;
+            // it never starts or stops audio by itself.
+            let handle = app.handle().clone();
+            let controller = Capture::clone(&for_monitor);
+            let monitor = device_events::DeviceMonitor::start(std::sync::Arc::new(move || {
+                controller.notify_device_change();
+                let _ = handle.emit("devices-changed", ());
+            }));
+            for_monitor.attach_monitor(monitor);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             list_output_devices,
@@ -122,7 +138,7 @@ pub fn run() {
             // Never leave a capture worker behind when the app closes.
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
-                app.state::<Capture>().stop();
+                app.state::<Capture>().shutdown();
             }
         });
 }
