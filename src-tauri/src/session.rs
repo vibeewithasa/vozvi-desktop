@@ -732,18 +732,17 @@ impl SessionController {
         self.begin_shutdown();
         let session = self.stop();
         let wait = self.policy.shutdown_wait;
-        let monitor = lock(&self.monitor)
-            .take()
-            .map_or(ThreadCleanup::Confirmed, |mut m| m.shutdown(wait));
-        let supervisor = lock(&self.supervisor)
-            .take()
-            .map_or(ThreadCleanup::Confirmed, |mut t| {
-                if t.wait_ended(wait) {
-                    ThreadCleanup::Confirmed
-                } else {
-                    ThreadCleanup::Requested
-                }
-            });
+        // Taken out first: no lock is held while waiting.
+        let monitor = lock(&self.monitor).take();
+        let monitor = monitor.map_or(ThreadCleanup::Confirmed, |mut m| m.shutdown(wait));
+        let supervisor = lock(&self.supervisor).take();
+        let supervisor = supervisor.map_or(ThreadCleanup::Confirmed, |mut t| {
+            if t.wait_ended(wait) {
+                ThreadCleanup::Confirmed
+            } else {
+                ThreadCleanup::Requested
+            }
+        });
         ShutdownReport {
             session,
             monitor,

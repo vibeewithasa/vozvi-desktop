@@ -229,8 +229,11 @@ impl DeviceMonitor {
 impl Drop for DeviceMonitor {
     fn drop(&mut self) {
         // Bounded: if the thread is stuck in a native call it is detached and keeps owning
-        // (and later releases) its resources; nothing is released from this thread.
-        let _ = self.shutdown(MONITOR_DROP_WAIT);
+        // (and later releases) its resources; nothing is released from this thread. A stop that
+        // was already requested (and awaited) by the owner is not waited for a second time.
+        if !self.shared.stop.load(Ordering::SeqCst) {
+            let _ = self.shutdown(MONITOR_DROP_WAIT);
+        }
     }
 }
 
