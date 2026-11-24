@@ -38,7 +38,7 @@ Supported (from the endpoint mix format, `WAVEFORMATEX` or `WAVEFORMATEXTENSIBLE
 
 Valid bits are honored: a 24-valid-bit sample in a 32-bit container is **not** treated as 32 valid bits. Valid bits are left-justified in the container (the Windows convention), so the unused low bits are masked off instead of leaking in as noise.
 
-Rejected at start with the `unsupportedFormat` error, before any audio is read: other tags or sub-formats, 64-bit float, 8-bit PCM, an extensible header without its extension (`cbSize` < 22), zero rate, channels or block size, sample rates outside 8 kHz to 768 kHz, more than 32 channels, valid bits above the container, a block size that does not equal channels x container bytes, and a channel mask whose speaker count differs from the channel count. Non-finite float samples are replaced by silence and counted (`sanitizedSamples`).
+Rejected at start with the `unsupportedFormat` error, before any audio is read: other tags or sub-formats, 64-bit float, 8-bit PCM, an extensible header without its extension (`cbSize` < 22), zero rate, channels or block size, sample rates outside 8 kHz to 768 kHz, more than 32 channels, valid bits above the container, a float format whose valid bits are not 32 (the decoder reads full IEEE binary32, so other metadata is rejected instead of reinterpreted), a block size that does not equal channels x container bytes, and a channel mask whose speaker count differs from the channel count. Non-finite float samples are replaced by silence and counted (`sanitizedSamples`).
 
 ## Downmix to mono
 

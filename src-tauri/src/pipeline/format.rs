@@ -38,10 +38,24 @@ pub enum FormatError {
     Zero(&'static str),
     SampleRateOutOfRange(u32),
     TooManyChannels(u16),
-    UnsupportedContainer { kind: SampleKind, bits: u16 },
-    ValidBitsOutOfRange { valid: u16, container: u16 },
-    BlockAlignMismatch { expected: usize, actual: u16 },
-    ChannelMaskMismatch { mask_channels: u32, channels: u16 },
+    UnsupportedContainer {
+        kind: SampleKind,
+        bits: u16,
+    },
+    ValidBitsOutOfRange {
+        valid: u16,
+        container: u16,
+    },
+    /// A float format must carry all 32 bits as IEEE-754 binary32.
+    FloatValidBits(u16),
+    BlockAlignMismatch {
+        expected: usize,
+        actual: u16,
+    },
+    ChannelMaskMismatch {
+        mask_channels: u32,
+        channels: u16,
+    },
 }
 
 impl std::fmt::Display for FormatError {
@@ -68,6 +82,9 @@ impl std::fmt::Display for FormatError {
                     f,
                     "valid bits per sample ({valid}) exceed the container ({container})"
                 )
+            }
+            FormatError::FloatValidBits(v) => {
+                write!(f, "a float format must have 32 valid bits, not {v}")
             }
             FormatError::BlockAlignMismatch { expected, actual } => {
                 write!(
@@ -123,6 +140,11 @@ impl SourceFormat {
                 valid: self.valid_bits,
                 container: self.container_bits,
             });
+        }
+        // The decoder reads every float as a full IEEE-754 binary32, so metadata claiming fewer
+        // valid bits describes something else and is rejected rather than reinterpreted.
+        if self.kind == SampleKind::Float && self.valid_bits != 32 {
+            return Err(FormatError::FloatValidBits(self.valid_bits));
         }
         let expected = usize::from(self.channels) * usize::from(self.container_bits / 8);
         if usize::from(self.block_align) != expected {
@@ -305,6 +327,43 @@ mod tests {
         ] {
             assert_eq!(fmt(k, c, v, 2).validate(), Ok(()), "{k:?} {c}/{v}");
         }
+    }
+
+    #[test]
+    fn float32_requires_all_32_valid_bits() {
+        assert_eq!(fmt(SampleKind::Float, 32, 32, 2).validate(), Ok(()));
+        for valid in [1u16, 16, 24, 31] {
+            assert_eq!(
+                fmt(SampleKind::Float, 32, valid, 2).validate(),
+                Err(FormatError::FloatValidBits(valid)),
+                "float with {valid} valid bits"
+            );
+        }
+        // Zero is still rejected (the Windows reader maps "0" to the container size first).
+        assert!(fmt(SampleKind::Float, 32, 0, 2).validate().is_err());
+        // Extensible float with a channel mask and full valid bits stays accepted.
+        let ext = SourceFormat {
+            channel_mask: Some(0b11),
+            ..fmt(SampleKind::Float, 32, 32, 2)
+        };
+        assert_eq!(ext.validate(), Ok(()));
+        let ext_bad = SourceFormat {
+            valid_bits: 24,
+            ..ext
+        };
+        assert_eq!(ext_bad.validate(), Err(FormatError::FloatValidBits(24)));
+    }
+
+    #[test]
+    fn pcm24_in_a_32_bit_container_is_still_accepted_and_labelled() {
+        let f = fmt(SampleKind::Pcm, 32, 24, 2);
+        assert_eq!(f.validate(), Ok(()));
+        assert_eq!(f.label(), "pcm24/32");
+        let ext = SourceFormat {
+            channel_mask: Some(0b11),
+            ..f
+        };
+        assert_eq!(ext.validate(), Ok(()));
     }
 
     #[test]
