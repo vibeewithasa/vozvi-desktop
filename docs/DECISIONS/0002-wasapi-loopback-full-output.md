@@ -1,6 +1,6 @@
 # 0002. Full-output WASAPI Loopback capture contract
 
-Status: Accepted as a product contract. **Not implemented.**
+Status: Accepted as a product contract. Implemented incrementally (F1-02 acquisition, F1-03 pipeline, F1-04 start/pause/resume/stop); device-change handling (F1-05) is not implemented.
 
 ## Context
 

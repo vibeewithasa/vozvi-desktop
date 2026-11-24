@@ -34,11 +34,11 @@ This is a **release-blocking** security concern: a CSP fix is required before an
 
 Device discovery only lists playback endpoints and validates a selection. Loopback capture is a separate, explicit, diagnostic action:
 
-- It starts only after the user presses "Start capture" and stops on "Stop capture", on error or when the app exits. There is no background recorder.
+- It starts only after the user presses "Start capture" and stops on "Stop capture", on error or when the app exits. "Pause capture" ends the current native capture and discards queued audio; "Resume capture" re-resolves the originally selected output and never switches devices. There is no background recorder (lifecycle: [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md)).
 - It reads only `eRender` endpoints with the loopback flag; the microphone (`eCapture`) is never opened, and no deliberate microphone capture exists. The mix can still contain the user's voice if it is routed to the output.
 - Raw audio stays in native memory: it passes through the processing pipeline (a bounded 3 s queue and a diagnostic consumer that drops it) and is reduced to counters and a peak level. It is never written to disk, logged, uploaded or sent through IPC; the frontend only receives counters. See [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md).
 - No STT, model download, AI provider or document access is involved.
-- IPC commands: `list_output_devices`, `validate_device_selection`, `start_capture`, `stop_capture`, `capture_status`. The capability remains `core:default`.
+- IPC commands: `list_output_devices`, `validate_device_selection`, `start_capture`, `pause_capture`, `resume_capture`, `stop_capture`, `capture_status`; the status carries counters, state and session numbers only, never samples or device IDs. The capability remains `core:default`.
 - Device names come from drivers and are rendered as text only. Error `detail` strings are developer-facing and contain no audio or device IDs.
 - The user must be told the whole output mix is captured; the UI shows a bilingual notice. Recording and consent rules vary by jurisdiction; no legal review has been done.
 
