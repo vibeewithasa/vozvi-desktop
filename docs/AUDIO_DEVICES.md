@@ -7,8 +7,8 @@
 | F1-01 | Output device enumeration and selection | Complete |
 | F1-02 | Basic native WASAPI Loopback acquisition (explicit start/stop, counters only) | Complete |
 | F1-03 | Processing, resampling and buffer pipeline (16 kHz mono, bounded queue; see [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md)) | Complete after merge, no STT |
-| F1-04 | Complete capture lifecycle (start, pause, resume, stop; see [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md)) | Implemented in the F1-04 branch |
-| F1-05 | Device hot-plug, disconnect and automatic recovery | Not implemented |
+| F1-04 | Complete capture lifecycle (start, pause, resume, stop; see [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md)) | Complete after merge |
+| F1-05 | Device hot-plug, disconnect and automatic recovery (see [DEVICE_RECOVERY.md](DEVICE_RECOVERY.md)) | Implemented in the F1-05 branch |
 | F1-06 | Testing with real, authorized call audio | Not implemented |
 
 Gate H1 has not been evaluated.
@@ -49,9 +49,9 @@ Both are async and run enumeration on a worker thread, so the UI never blocks. E
 ## Selection semantics
 
 - **System default** (`eConsole`) and **communications default** (`eCommunications`): "use whatever Windows' default for that role is when a capture session starts". Resolved IDs are shown for information only and are never stored as the selection.
-- **Explicit endpoint**: a specific endpoint ID, validated against the currently active devices. If the chosen device disappears (detected on refresh), the UI falls back to System default and says so.
+- **Explicit endpoint**: a specific endpoint ID, validated against the currently active devices. If the chosen device disappears the UI keeps it selected, labelled unavailable, until the user chooses another output; there is no silent fallback to System default.
 - A default that is not an active device is treated as no default (`systemDefaultUnavailable`).
-- Live device-change notifications are not implemented (F1-05); the user refreshes manually.
+- Windows device-change notifications refresh the list in place ([DEVICE_RECOVERY.md](DEVICE_RECOVERY.md)); the user can still refresh manually. An explicit device that disappears stays selected and is shown as unavailable until another output is chosen; it is no longer replaced by the system default.
 
 ## Loopback capture (F1-02, diagnostic increment)
 
@@ -80,7 +80,7 @@ Loopback captures the **entire output mix** of the device: the interviewer, musi
 
 - A silent endpoint delivers no frames, so frame counts stay at 0 until something plays on it.
 - Counters and level are not a quality measurement and say nothing about intelligibility.
-- Capture follows the endpoint chosen at start (and re-resolves it on resume); changing the Windows default or removing the device mid-capture is not tracked (F1-05).
+- Capture follows the endpoint chosen at start (and re-resolves it on resume); during an active session a default-role selection follows its Windows role and a lost output is recovered with bounded attempts (F1-05, see [DEVICE_RECOVERY.md](DEVICE_RECOVERY.md)).
 - The WASAPI buffer is 200 ms and the worker polls every 10 ms; no end-to-end latency has been measured.
 ## Tests
 
@@ -105,6 +105,6 @@ Machines with a single playback device can only verify steps 2, 3 (default only)
 ## Known limitations
 
 - Windows only; other platforms return an error and are unsupported.
-- No persistence and no live device-change events (F1-05).
+- No persistence of the selection.
 - Friendly names come from the driver and may be long or duplicated.
 - The `csp: null` issue in [SECURITY.md](SECURITY.md) is unrelated to this feature and remains release-blocking.

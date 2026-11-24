@@ -18,7 +18,8 @@ The remote backend lives in the sibling repository [vozvi-api](https://github.co
 | Loopback capture (F1-02) | Explicit start/stop of a native WASAPI Loopback capture on the selected output (shared mode, dedicated worker thread). Diagnostic only: counters and a coarse level, no audio leaves the native layer; see [AUDIO_DEVICES.md](AUDIO_DEVICES.md) |
 | Audio pipeline (F1-03) | Native decode, mono downmix, 16 kHz streaming resampling (rubato), 20 ms chunks and a bounded 3 s drop-oldest queue feeding a diagnostic consumer; see [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md). No STT |
 | Capture session lifecycle (F1-04) | A native `SessionController` (idle, starting, capturing, pausing, paused, resuming, stopping, error) above the loopback segment engine: pause releases the native capture and discards queued audio, resume starts a new segment on the originally selected output with a discontinuity marker, stop ends the session; see [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md) |
-| Tests | Vitest (55 tests: localization, device picker, capture panel) and Rust unit tests (132, plus two ignored real-Windows tests) |
+| Device recovery (F1-05) | A Core Audio endpoint-notification monitor (callbacks only set a flag) wakes a session supervisor that follows a default-role selection while capturing and recovers a lost output with bounded attempts; the resolved endpoint ID stays native and the output-only contract is enforced natively; see [DEVICE_RECOVERY.md](DEVICE_RECOVERY.md) |
+| Tests | Vitest (72 tests: localization, device picker, capture panel) and Rust unit tests (172, plus four ignored real-Windows tests) |
 | CI | GitHub Actions on a Windows runner (`.github/workflows/ci.yml`) |
 
 Source layout:
@@ -30,7 +31,7 @@ There is no audio capture, speech-to-text, database, secret storage, AI connecto
 
 ## Approved but not implemented
 
-- Beyond the diagnostic capture, the audio pipeline and the session lifecycle: device-change recovery (F1-05) and real call-audio testing (F1-06). Device selection (F1-01), basic loopback acquisition (F1-02), the normalization pipeline (F1-03) and the start/pause/resume/stop lifecycle (F1-04) exist; the selection is not persisted and no STT consumes the audio.
+- Beyond the diagnostic capture, the audio pipeline, the session lifecycle and device recovery: real call-audio testing (F1-06). Device selection (F1-01), basic loopback acquisition (F1-02), the normalization pipeline (F1-03), the start/pause/resume/stop lifecycle (F1-04) and device-change recovery (F1-05) exist; the selection is not persisted and no STT consumes the audio.
 - Local streaming speech-to-text (STT). Moonshine is a **candidate** pending comparative benchmarks; alternatives are also candidates. No engine is selected.
 - Local persistence with SQLite (`rusqlite`).
 - OS-native secret storage for user-provided credentials.
@@ -94,5 +95,6 @@ See [docs/DECISIONS](DECISIONS/):
 - [0003 Local STT and local-first sensitive data](DECISIONS/0003-local-stt-and-local-first-data.md)
 - [0004 Independent interface localization and interview language](DECISIONS/0004-independent-interface-and-interview-language.md)
 - [0005 Pause releases the native capture resources](DECISIONS/0005-pause-releases-capture-resources.md)
+- [0006 Bounded, user-intent-first device recovery](DECISIONS/0006-bounded-device-recovery.md)
 
 Related documents: [SECURITY.md](SECURITY.md), [TESTING.md](TESTING.md).
