@@ -64,6 +64,9 @@ const en = {
     "The previous capture has not released the audio device yet. Wait a moment and try again.",
   captureErrorUnsupported: "Audio capture is only supported on Windows.",
   captureErrorInvalid: "That action is not available in the current capture state.",
+  captureErrorInvalidEndpoint: "The selected endpoint is not a valid output device. Choose another output.",
+  captureStatusUnknown:
+    "Capture status unknown. Reconnecting to the audio controller… Stop is available in case a capture is still running.",
   capturePause: "Pause capture",
   captureResume: "Resume capture",
   captureStateStarting: "Starting capture…",
@@ -143,6 +146,9 @@ const es: Messages = {
     "La captura anterior aún no ha liberado el dispositivo de audio. Espera un momento y vuelve a intentarlo.",
   captureErrorUnsupported: "La captura de audio solo es compatible con Windows.",
   captureErrorInvalid: "Esa acción no está disponible en el estado actual de la captura.",
+  captureErrorInvalidEndpoint: "El punto de conexión seleccionado no es un dispositivo de salida válido. Elige otra salida.",
+  captureStatusUnknown:
+    "Estado de la captura desconocido. Reconectando con el controlador de audio… Detener sigue disponible por si una captura continúa activa.",
   capturePause: "Pausar captura",
   captureResume: "Reanudar captura",
   captureStateStarting: "Iniciando captura…",

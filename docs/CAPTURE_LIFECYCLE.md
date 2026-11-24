@@ -103,14 +103,16 @@ Works from every state, including `starting`, `pausing` and `resuming`. It super
 | `stop_capture` | none | `SessionStatus` |
 | `capture_status` | none | `SessionStatus` |
 
-`SessionStatus` = `{ state, session, format, stats, pipeline, error, cleanup }`.
+`SessionStatus` = `{ revision, state, session, format, stats, pipeline, error, cleanup }`.
+
+- `revision`: strictly increases with every status the controller builds, in the order they were built under its lock. The frontend applies a status only if its revision is newer than the last applied one, so replies that arrive out of order (poll or command results) can never roll the displayed state back.
 
 - `state`: one of the eight states above.
 - `session`: `null` when idle, else `{ id, segment, pauses, resumes, activeMs, pausedMs, totals }`. `totals` are **session totals** (all finished segments plus the live one): `{ sourceFrames, chunksProduced, chunksConsumed, chunksDropped, chunksDiscarded, discontinuities, lossMarkers }`.
 - `format`, `stats` and `pipeline` describe the **current segment only** and are empty while no segment runs. `stats.level` is the peak since the previous read.
 - `error`: the last recoverable error, kept until the next successful operation.
 - `cleanup`: `clean`, `workerPending` or `consumerPending`.
-- Error codes: `alreadyRunning`, `noDefaultDevice`, `endpointUnavailable`, `startFailed`, `captureFailed`, `unsupportedFormat`, `shutdownIncomplete`, `invalidState`, `unsupportedPlatform`.
+- Error codes: `alreadyRunning`, `noDefaultDevice`, `endpointUnavailable`, `startFailed`, `captureFailed`, `unsupportedFormat`, `shutdownIncomplete`, `invalidState`, `invalidEndpoint`, `unsupportedPlatform`.
 
 No audio samples, transcripts, CVs, credentials or **device IDs** cross IPC; the selection is kept privately in the native session.
 
@@ -123,7 +125,7 @@ No audio samples, transcripts, CVs, credentials or **device IDs** cross IPC; the
 
 ## Frontend
 
-The capture panel offers Start, Pause, Resume and Stop with correct enabled states per native state: Start only when idle; Pause only when capturing; Resume when paused (or in a recoverable error); Stop whenever a session or a request exists, even while a request is pending. A pending request shows a transitional label ("Pausing: releasing the audio device...") and never "paused" until the native controller confirms it. Duplicate requests are blocked while one is pending. A superseded request (for example a start cancelled by stop) is ignored when its result arrives. The panel polls `capture_status` every 500 ms while a session exists and once on mount, so it recovers from an interrupted command or a reloaded page. The output picker stays locked for the whole session, including while paused. Strings are in English and Spanish and the language buttons stay visible.
+The capture panel offers Start, Pause, Resume and Stop with correct enabled states per native state: Start only when idle; Pause only when capturing; Resume when paused (or in a recoverable error); Stop whenever a session or a request exists, even while a request is pending. A pending request shows a transitional label ("Pausing: releasing the audio device...") and never "paused" until the native controller confirms it. Duplicate requests are blocked while one is pending. A superseded request (for example a start cancelled by stop) is ignored when its result arrives. The panel reconciles with `capture_status` on mount and every 500 ms while a session exists or the state is unknown, with at most one request in flight, and applies replies by `revision`. The native state is **unknown** until the first status arrives and again whenever a status request fails: the panel then says so, keeps Stop available (a capture may still be running), keeps Start, Pause and Resume disabled and never assumes idle, and keeps retrying. The output picker stays locked for the whole session, including while paused. Strings are in English and Spanish and the language buttons stay visible.
 
 ## Privacy and safety
 

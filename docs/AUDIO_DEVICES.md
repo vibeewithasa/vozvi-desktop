@@ -20,7 +20,7 @@ Discovery and selection never open, stream, capture or store audio; capture is t
 ## Scope
 
 - Lists active Windows playback (render) endpoints, shows which one Windows treats as the default, lets the user choose "System default", "Windows communications default" or one explicit device, and refreshes on demand.
-- Output endpoints only. Capture endpoints (microphones) are not enumerated and `eCapture` is never used.
+- Output endpoints only. Capture endpoints (microphones) are not listed and no audio client is ever activated on one. The output-only contract is enforced at the native boundary: esolve_device reads IMMEndpoint::GetDataFlow and the device state **before** handing a device out, and rejects anything that is not an active eRender endpoint (invalidEndpoint for an input endpoint, endpointUnavailable for an inactive or missing one). Malformed endpoint IDs (empty, blank, control characters, over 512 characters) are rejected before any native call and also return invalidEndpoint. There is never a fallback to another endpoint. One ignored real-Windows test enumerates an input endpoint ID (a property read only) and checks that the resolver rejects it without activating anything.
 - The selection lives in frontend memory and is lost on restart. There is no persistence (no SQLite or settings file) until a separate design decision.
 - The interface language, this selection and the future interview transcription language are three independent settings.
 

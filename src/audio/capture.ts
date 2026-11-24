@@ -24,6 +24,7 @@ export type CaptureErrorCode =
   | "unsupportedFormat"
   | "shutdownIncomplete"
   | "invalidState"
+  | "invalidEndpoint"
   | "unsupportedPlatform";
 
 export type StreamFormat = {
@@ -92,6 +93,12 @@ export type SessionInfo = {
 export type CleanupState = "clean" | "workerPending" | "consumerPending";
 
 export type CaptureStatus = {
+  /**
+   * Strictly increases with every status the native controller builds. A status is applied
+   * only if its revision is newer than the last applied one, so replies that arrive out of
+   * order (polls, command results) cannot roll the displayed state back.
+   */
+  revision: number;
   state: CaptureState;
   session: SessionInfo | null;
   format: StreamFormat | null;
@@ -122,6 +129,7 @@ const KNOWN_CODES: CaptureErrorCode[] = [
   "unsupportedFormat",
   "shutdownIncomplete",
   "invalidState",
+  "invalidEndpoint",
   "unsupportedPlatform",
 ];
 

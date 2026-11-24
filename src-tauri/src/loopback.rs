@@ -125,6 +125,9 @@ pub enum ErrorCode {
     ShutdownIncomplete,
     /// The requested lifecycle operation is not allowed in the current session state.
     InvalidState,
+    /// The selected endpoint ID is malformed or is not an output (render) endpoint. Never
+    /// retried and never replaced by another device.
+    InvalidEndpoint,
     /// Only constructed on non-Windows builds, but part of the frontend contract.
     #[cfg_attr(windows, allow(dead_code))]
     UnsupportedPlatform,
@@ -935,6 +938,9 @@ mod wasapi {
             ResolveError::NoDefault => ErrorCode::NoDefaultDevice,
             ResolveError::EndpointNotFound | ResolveError::EndpointInactive => {
                 ErrorCode::EndpointUnavailable
+            }
+            ResolveError::MalformedId | ResolveError::NotRenderEndpoint => {
+                ErrorCode::InvalidEndpoint
             }
             ResolveError::Api(_) => ErrorCode::StartFailed,
         };

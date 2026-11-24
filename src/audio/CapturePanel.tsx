@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale } from "../i18n";
 import type { MessageKey } from "../i18n/translations";
 import {
@@ -27,6 +27,7 @@ const ERROR_TEXT: Record<CaptureErrorCode, MessageKey> = {
   unsupportedFormat: "captureErrorFormat",
   shutdownIncomplete: "captureErrorShutdown",
   invalidState: "captureErrorInvalid",
+  invalidEndpoint: "captureErrorInvalidEndpoint",
   unsupportedPlatform: "captureErrorUnsupported",
 };
 
@@ -73,45 +74,64 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
   const [status, setStatus] = useState<CaptureStatus | null>(null);
   const [error, setError] = useState<CaptureErrorCode | null>(null);
   const [pending, setPending] = useState<Action | null>(null);
-  /** Bumped by every user action: results of superseded requests and polls are ignored. */
+  /**
+   * The native state is unknown until the first status arrives, and again whenever a status
+   * request fails. While unknown the panel never assumes the controller is idle.
+   */
+  const [unknown, setUnknown] = useState(true);
+  /** Bumped by every user action: errors of superseded requests are ignored. */
   const seq = useRef(0);
+  /** Revision of the newest native status applied; older ones are discarded. */
+  const lastRevision = useRef(0);
+  /** At most one status poll is in flight at a time. */
+  const pollInFlight = useRef(false);
+
+  /**
+   * Applies a native status unless it is older than one already applied. The revision is
+   * assigned natively in build order, so this holds for poll replies and command replies
+   * alike, however they are reordered on the way back.
+   */
+  const accept = useCallback((next: CaptureStatus) => {
+    if (next.revision <= lastRevision.current) return;
+    lastRevision.current = next.revision;
+    setStatus(next);
+    setUnknown(false);
+  }, []);
 
   const native: CaptureState = status?.state ?? "idle";
   const active = native !== "idle";
+  const reconciling = active || unknown;
 
   useEffect(() => {
-    onActiveChange(active || pending !== null);
-  }, [active, pending, onActiveChange]);
+    onActiveChange(active || unknown || pending !== null);
+  }, [active, unknown, pending, onActiveChange]);
 
-  // Pick up a session that already exists natively (for example after the page reloaded).
+  // Reconcile with the native controller: immediately, and then for as long as a session
+  // exists or the state is unknown, so a worker that ended on its own, a recovery or a
+  // cleanup that finished late is noticed and a failed request is retried.
   useEffect(() => {
     let alive = true;
-    captureStatus()
-      .then((next) => {
-        if (alive && seq.current === 0 && next.state !== "idle") setStatus(next);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  // Reconcile with the native controller for as long as a session exists, so a worker that
-  // ended on its own or a cleanup that finished late is noticed.
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => {
-      const issuedAt = seq.current;
+    const tick = () => {
+      if (pollInFlight.current) return;
+      pollInFlight.current = true;
       captureStatus()
         .then((next) => {
-          if (issuedAt === seq.current) setStatus(next);
+          if (alive) accept(next);
         })
         .catch(() => {
-          if (issuedAt === seq.current) setError("captureFailed");
+          if (alive) setUnknown(true);
+        })
+        .finally(() => {
+          pollInFlight.current = false;
         });
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [active]);
+    };
+    tick();
+    const timer = reconciling ? setInterval(tick, POLL_MS) : undefined;
+    return () => {
+      alive = false;
+      if (timer) clearInterval(timer);
+    };
+  }, [reconciling, accept]);
 
   const run = async (action: Action) => {
     const mine = ++seq.current;
@@ -126,16 +146,15 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
             : action === "resume"
               ? await resumeCapture()
               : await stopCapture();
-      if (mine === seq.current) setStatus(next);
+      accept(next);
     } catch (e) {
       if (mine !== seq.current) return; // a newer request (for example stop) owns the outcome
       setError(errorCodeOf(e));
       // The request failed or was interrupted: ask the native controller what is true now.
       try {
-        const next = await captureStatus();
-        if (mine === seq.current) setStatus(next);
+        accept(await captureStatus());
       } catch {
-        // keep the last known state; the error above is shown
+        setUnknown(true);
       }
     } finally {
       if (mine === seq.current) setPending(null);
@@ -146,18 +165,23 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
   const busy = pending !== null || transitional;
   const recoverable =
     native === "error" && status?.cleanup === "clean" && status.error?.code !== "shutdownIncomplete";
-  const canStart = !busy && native === "idle";
-  const canPause = !busy && native === "capturing";
-  const canResume = !busy && (native === "paused" || recoverable);
+  // Start needs a confirmed idle: a failed or missing status never counts as idle.
+  const canStart = !busy && !unknown && native === "idle";
+  const canPause = !busy && !unknown && native === "capturing";
+  const canResume = !busy && !unknown && (native === "paused" || recoverable);
   // Stop is always available once anything is happening, even while another request is
   // pending: the native controller lets it supersede that request.
-  const canStop = pending !== "stop" && native !== "stopping" && (active || pending !== null);
+  // While the state is unknown a capture may still be running, so Stop stays available.
+  const canStop =
+    pending !== "stop" && native !== "stopping" && (active || unknown || pending !== null);
 
-  const stateText = transitional
+  const stateText: MessageKey = transitional
     ? STATE_TEXT[native]
     : pending
       ? PENDING_TEXT[pending]
-      : STATE_TEXT[native];
+      : unknown
+        ? "captureStatusUnknown"
+        : STATE_TEXT[native];
   const alertCode = error ?? status?.error?.code ?? null;
 
   const session = status?.session ?? null;

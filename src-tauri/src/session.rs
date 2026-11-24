@@ -86,6 +86,10 @@ pub struct SessionInfo {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionStatus {
+    /// Strictly increases with every status the controller builds, in the order they were
+    /// built under its lock. A client applies a status only if its revision is newer than the
+    /// last one it applied, so replies that arrive out of order cannot roll the state back.
+    pub revision: u64,
     pub state: SessionState,
     pub session: Option<SessionInfo>,
     /// Current segment only; empty while no segment runs.
@@ -171,6 +175,8 @@ struct Core {
     in_flight: bool,
     next_session: u64,
     settle: Settle,
+    /// Source of `SessionStatus::revision`.
+    revision: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -235,6 +241,7 @@ impl SessionController {
                 in_flight: false,
                 next_session: 0,
                 settle: Settle::Idle,
+                revision: 0,
             }),
             changed: Condvar::new(),
             bound,
@@ -602,7 +609,9 @@ impl SessionController {
                 totals,
             }
         });
+        c.revision += 1;
         SessionStatus {
+            revision: c.revision,
             state: c.life,
             session,
             format: eng.format,
@@ -1427,6 +1436,34 @@ mod tests {
     }
 
     #[test]
+    fn status_revisions_strictly_increase_across_every_operation_and_thread() {
+        let h = harness(vec![Behavior::Tick]);
+        let mut seen = vec![h.sc.status().revision];
+        seen.push(h.sc.start(sel()).unwrap().revision);
+        seen.push(h.sc.status().revision);
+        seen.push(h.sc.pause().unwrap().revision);
+        seen.push(h.sc.resume().unwrap().revision);
+        seen.push(h.sc.stop().revision);
+        assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+        // Concurrent readers never receive the same revision twice.
+        let readers: Vec<_> = (0..8)
+            .map(|_| {
+                spawn(&h, |sc| {
+                    (0..50).map(|_| sc.status().revision).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut all: Vec<u64> = readers
+            .into_iter()
+            .flat_map(|r| r.join().unwrap())
+            .collect();
+        let total = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), total, "revisions are unique");
+    }
+
+    #[test]
     fn the_status_contract_holds_counters_only_and_no_device_identifier() {
         let h = harness(vec![Behavior::Tick]);
         let secret = "{0.0.0.00000000}.{secret-endpoint-guid}";
@@ -1441,7 +1478,8 @@ mod tests {
             for k in v.as_object().unwrap().keys() {
                 assert!(
                     [
-                        "state", "session", "format", "stats", "pipeline", "error", "cleanup"
+                        "revision", "state", "session", "format", "stats", "pipeline", "error",
+                        "cleanup"
                     ]
                     .contains(&k.as_str()),
                     "unexpected top-level field {k}"

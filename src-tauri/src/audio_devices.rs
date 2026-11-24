@@ -125,20 +125,99 @@ pub fn check_selection(list: &OutputDeviceList, selection: &DeviceSelection) -> 
     }
 }
 
+/// Why a selection could not be turned into a concrete endpoint.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum ResolveError {
+    /// Windows has no default render endpoint for the requested role.
+    NoDefault,
+    /// The endpoint ID is empty, too long or contains control characters; it is never passed
+    /// to Windows.
+    MalformedId,
+    EndpointNotFound,
+    EndpointInactive,
+    /// The endpoint exists but is not a render (output) endpoint, for example a microphone.
+    NotRenderEndpoint,
+    Api(String),
+}
+
+impl std::fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ResolveError::NoDefault => write!(f, "no default output device for this role"),
+            ResolveError::MalformedId => write!(f, "the output device ID is malformed"),
+            ResolveError::EndpointNotFound => {
+                write!(f, "the selected output device was not found")
+            }
+            ResolveError::EndpointInactive => {
+                write!(f, "the selected output device is not active")
+            }
+            ResolveError::NotRenderEndpoint => {
+                write!(f, "the selected endpoint is not an output device")
+            }
+            ResolveError::Api(e) => write!(f, "audio device resolution failed: {e}"),
+        }
+    }
+}
+
+/// Longest endpoint ID accepted. Real IDs are about 55 characters; the limit only keeps absurd
+/// input away from the native call.
+const MAX_ENDPOINT_ID_CHARS: usize = 512;
+
+/// Rejects IDs that cannot be Windows endpoint IDs before any native call is made.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn validate_endpoint_id(id: &str) -> Result<(), ResolveError> {
+    if id.is_empty()
+        || id.trim().is_empty()
+        || id.chars().count() > MAX_ENDPOINT_ID_CHARS
+        || id.chars().any(char::is_control)
+    {
+        return Err(ResolveError::MalformedId);
+    }
+    Ok(())
+}
+
+/// Data-flow direction of an endpoint as reported by `IMMEndpoint::GetDataFlow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Flow {
+    Render,
+    Capture,
+    Other,
+}
+
+/// The output-only contract at the native boundary: an endpoint may be used for loopback only
+/// if it is a render endpoint and active. The direction is checked first, so an input device
+/// is reported as such whatever its state.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn check_endpoint(flow: Flow, active: bool) -> Result<(), ResolveError> {
+    if flow != Flow::Render {
+        return Err(ResolveError::NotRenderEndpoint);
+    }
+    if !active {
+        return Err(ResolveError::EndpointInactive);
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 pub(crate) mod native {
-    use super::{DeviceSelection, OutputDeviceList, RawEndpoint, map_devices};
+    pub(crate) use super::ResolveError;
+    use super::{
+        DeviceSelection, Flow, OutputDeviceList, RawEndpoint, check_endpoint, map_devices,
+        validate_endpoint_id,
+    };
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Media::Audio::{
-        DEVICE_STATE_ACTIVE, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eCommunications,
-        eConsole, eRender,
+        DEVICE_STATE_ACTIVE, IMMDevice, IMMDeviceEnumerator, IMMEndpoint, MMDeviceEnumerator,
+        eCapture, eCommunications, eConsole, eRender,
     };
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
         CoUninitialize, STGM_READ,
     };
-    use windows::core::PCWSTR;
+    use windows::core::{Interface, PCWSTR};
 
     /// Balances a successful `CoInitializeEx` with `CoUninitialize`.
     pub(crate) struct ComGuard(bool);
@@ -206,33 +285,10 @@ pub(crate) mod native {
             .and_then(|d| endpoint_id(&d).ok())
     }
 
-    /// Why a selection could not be turned into a concrete endpoint.
-    #[derive(Debug)]
-    pub(crate) enum ResolveError {
-        /// Windows has no default render endpoint for the requested role.
-        NoDefault,
-        EndpointNotFound,
-        EndpointInactive,
-        Api(String),
-    }
-
-    impl std::fmt::Display for ResolveError {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            match self {
-                ResolveError::NoDefault => write!(f, "no default output device for this role"),
-                ResolveError::EndpointNotFound => {
-                    write!(f, "the selected output device was not found")
-                }
-                ResolveError::EndpointInactive => {
-                    write!(f, "the selected output device is not active")
-                }
-                ResolveError::Api(e) => write!(f, "audio device resolution failed: {e}"),
-            }
-        }
-    }
-
-    /// Resolves a selection to a concrete active render endpoint right now.
-    /// Never falls back to a different device.
+    /// Resolves a selection to a concrete active **render** endpoint right now.
+    /// Never falls back to a different device, and never returns an input endpoint: the
+    /// direction is read from `IMMEndpoint::GetDataFlow` before the device is handed out, so
+    /// no audio client can be activated on a microphone through this path.
     pub(crate) fn resolve_device(
         enumerator: &IMMDeviceEnumerator,
         selection: &DeviceSelection,
@@ -247,26 +303,36 @@ pub(crate) mod native {
                 }
             })
         };
-        match selection {
-            DeviceSelection::SystemDefault => default_for(eConsole),
-            DeviceSelection::CommunicationsDefault => default_for(eCommunications),
+        let device = match selection {
+            DeviceSelection::SystemDefault => default_for(eConsole)?,
+            DeviceSelection::CommunicationsDefault => default_for(eCommunications)?,
             DeviceSelection::Endpoint { id } => {
+                validate_endpoint_id(id)?;
                 let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
                 // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call.
-                let device = unsafe { enumerator.GetDevice(PCWSTR(wide.as_ptr())) }
-                    .map_err(|_| ResolveError::EndpointNotFound)?;
-                // SAFETY: valid device.
-                let state =
-                    unsafe { device.GetState() }.map_err(|e| ResolveError::Api(e.to_string()))?;
-                if state == DEVICE_STATE_ACTIVE {
-                    Ok(device)
-                } else {
-                    Err(ResolveError::EndpointInactive)
-                }
+                unsafe { enumerator.GetDevice(PCWSTR(wide.as_ptr())) }
+                    .map_err(|_| ResolveError::EndpointNotFound)?
             }
-        }
+        };
+        ensure_active_render(&device)?;
+        Ok(device)
     }
 
+    /// Reads the data-flow direction and the state of `device` and applies `check_endpoint`.
+    /// Only property reads: no audio client is activated.
+    pub(crate) fn ensure_active_render(device: &IMMDevice) -> Result<(), ResolveError> {
+        let api = |e: windows::core::Error| ResolveError::Api(e.to_string());
+        let endpoint: IMMEndpoint = device.cast().map_err(api)?;
+        // SAFETY: valid endpoint interface.
+        let flow = match unsafe { endpoint.GetDataFlow() }.map_err(api)? {
+            f if f == eRender => Flow::Render,
+            f if f == eCapture => Flow::Capture,
+            _ => Flow::Other,
+        };
+        // SAFETY: valid device.
+        let state = unsafe { device.GetState() }.map_err(api)?;
+        check_endpoint(flow, state == DEVICE_STATE_ACTIVE)
+    }
     /// HRESULT_FROM_WIN32(ERROR_NOT_FOUND), returned when a role has no default device.
     const ERROR_NOT_FOUND_HRESULT: windows::core::HRESULT =
         windows::core::HRESULT(0x80070490u32 as i32);
@@ -476,5 +542,117 @@ mod tests {
             assert!(list.devices.iter().any(|d| &d.id == id && d.is_default));
         }
         assert!(list.devices.iter().filter(|d| d.is_default).count() <= 1);
+    }
+
+    // ---- output-only contract at the native boundary ----
+
+    #[test]
+    fn malformed_endpoint_ids_are_rejected_before_any_native_call() {
+        for bad in [
+            "",
+            "   ",
+            "\t",
+            "{0.0.0.00000000}\0.{x}",
+            "line\nbreak",
+            &"x".repeat(MAX_ENDPOINT_ID_CHARS + 1),
+        ] {
+            assert_eq!(
+                validate_endpoint_id(bad),
+                Err(ResolveError::MalformedId),
+                "{bad:?}"
+            );
+        }
+        // A real-looking endpoint ID and a maximum-length one are accepted.
+        assert_eq!(
+            validate_endpoint_id("{0.0.0.00000000}.{8e9f0f4b-2a5d-4d0e-9b1e-5d9f1f6a7c11}"),
+            Ok(())
+        );
+        assert_eq!(
+            validate_endpoint_id(&"x".repeat(MAX_ENDPOINT_ID_CHARS)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn only_an_active_render_endpoint_passes_the_output_only_check() {
+        assert_eq!(check_endpoint(Flow::Render, true), Ok(()));
+        assert_eq!(
+            check_endpoint(Flow::Render, false),
+            Err(ResolveError::EndpointInactive)
+        );
+        // An input endpoint is rejected as such, active or not: never reported as merely
+        // inactive, and never usable.
+        for active in [true, false] {
+            assert_eq!(
+                check_endpoint(Flow::Capture, active),
+                Err(ResolveError::NotRenderEndpoint)
+            );
+            assert_eq!(
+                check_endpoint(Flow::Other, active),
+                Err(ResolveError::NotRenderEndpoint)
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_errors_have_distinct_developer_messages() {
+        let msgs: Vec<String> = [
+            ResolveError::NoDefault,
+            ResolveError::MalformedId,
+            ResolveError::EndpointNotFound,
+            ResolveError::EndpointInactive,
+            ResolveError::NotRenderEndpoint,
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        let mut unique = msgs.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), msgs.len());
+        assert!(
+            !msgs.iter().any(|m| m.contains('{')),
+            "no device IDs in messages"
+        );
+    }
+
+    /// Real Windows: an input (microphone) endpoint is rejected by the resolver. The test only
+    /// *enumerates* capture endpoint IDs (a property read) and resolves one; the resolver stops
+    /// at the data-flow check, so no audio client is activated and no microphone sample is read.
+    /// Ignored by default because it depends on the machine: `cargo test -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn real_input_endpoint_is_rejected_without_activating_anything() {
+        use windows::Win32::Media::Audio::{
+            DEVICE_STATE_ACTIVE, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture,
+        };
+        use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+        let _com = native::ComGuard::init().expect("COM");
+        // SAFETY: COM is initialized; only enumeration and ID reads are performed.
+        let (enumerator, id) = unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).expect("enumerator");
+            let collection = enumerator
+                .EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+                .expect("capture endpoints");
+            if collection.GetCount().expect("count") == 0 {
+                eprintln!("no active input endpoint on this machine: nothing to reject");
+                return;
+            }
+            let device = collection.Item(0).expect("item");
+            let raw = device.GetId().expect("id");
+            let id = raw.to_string().expect("utf16");
+            CoTaskMemFree(Some(raw.0.cast()));
+            (enumerator, id)
+        };
+        let err = native::resolve_device(&enumerator, &DeviceSelection::Endpoint { id })
+            .expect_err("an input endpoint must never resolve");
+        assert_eq!(err, ResolveError::NotRenderEndpoint);
+        // A malformed ID never reaches Windows either.
+        let err =
+            native::resolve_device(&enumerator, &DeviceSelection::Endpoint { id: "\0".into() })
+                .expect_err("malformed");
+        assert_eq!(err, ResolveError::MalformedId);
     }
 }
