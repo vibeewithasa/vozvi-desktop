@@ -204,6 +204,8 @@ describe("CapturePanel", () => {
     expect(screen.getByText(/entire output mix of the selected device/)).toBeTruthy();
     expect(screen.getByText(/your own voice if it is routed to that output/)).toBeTruthy();
     expect(screen.getByText(/The microphone is not captured/)).toBeTruthy();
+    expect(screen.getByText(/Other sounds can affect later transcription and suggestions/)).toBeTruthy();
+    expect(screen.getByText(/pause or close unrelated playback/)).toBeTruthy();
     expect(enabled("Start capture")).toBe(true);
     for (const name of ["Pause capture", "Resume capture", "Stop capture"]) {
       expect(enabled(name)).toBe(false);
@@ -983,6 +985,10 @@ describe("CapturePanel", () => {
       await mount({ locale: "es" });
       expect(screen.getByRole("heading", { name: "Captura de audio (diagnóstico)" })).toBeTruthy();
       expect(screen.getByText(/El micrófono no se captura/)).toBeTruthy();
+      expect(screen.getByText(/toda la mezcla de salida del dispositivo seleccionado/)).toBeTruthy();
+      expect(screen.getByText(/Otros sonidos pueden afectar la transcripción y las sugerencias/)).toBeTruthy();
+      expect(screen.getByText(/pausar o cerrar la reproducción ajena/)).toBeTruthy();
+      expect(screen.getByText(/tu propia voz si se enruta a esa salida/)).toBeTruthy();
       expect(screen.getByText("Sin capturar")).toBeTruthy();
       const start = button("Iniciar captura");
       start.focus();

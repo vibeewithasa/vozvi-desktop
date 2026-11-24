@@ -36,7 +36,7 @@ const en = {
     "Meeting apps do not always use the Windows communications default. Select the output your meeting app actually plays through.",
   captureHeading: "Audio capture (diagnostic)",
   captureNotice:
-    "Loopback captures the entire output mix of the selected device: the interviewer, music, notifications, videos and any other app sound, and also your own voice if it is routed to that output (for example through monitoring or sidetone). Audio is processed in memory only, is not saved or sent anywhere, and no speech recognition runs. The microphone is not captured.",
+    "Loopback captures the entire output mix of the selected device: the interviewer, music, notifications, videos and any other app sound, and also your own voice if it is routed to that output (for example through monitoring or sidetone). Other sounds can affect later transcription and suggestions, so pause or close unrelated playback while capturing. Audio is processed in memory only, is not saved or sent anywhere, and no speech recognition runs. The microphone is not captured.",
   captureStart: "Start capture",
   captureStop: "Stop capture",
   captureIdle: "Not capturing",
@@ -132,7 +132,7 @@ const es: Messages = {
     "Las aplicaciones de reuniones no siempre usan el dispositivo de comunicaciones predeterminado de Windows. Selecciona la salida por la que reproduce tu aplicación de reuniones.",
   captureHeading: "Captura de audio (diagnóstico)",
   captureNotice:
-    "La captura loopback registra toda la mezcla de salida del dispositivo seleccionado: el entrevistador, música, notificaciones, videos y cualquier otro sonido de aplicaciones, y también tu propia voz si se enruta a esa salida (por ejemplo mediante monitoreo o sidetone). El audio se procesa solo en memoria, no se guarda ni se envía a ningún lugar, y no se ejecuta reconocimiento de voz. El micrófono no se captura.",
+    "La captura loopback registra toda la mezcla de salida del dispositivo seleccionado: el entrevistador, música, notificaciones, videos y cualquier otro sonido de aplicaciones, y también tu propia voz si se enruta a esa salida (por ejemplo mediante monitoreo o sidetone). Otros sonidos pueden afectar la transcripción y las sugerencias posteriores, por lo que debes pausar o cerrar la reproducción ajena mientras capturas. El audio se procesa solo en memoria, no se guarda ni se envía a ningún lugar, y no se ejecuta reconocimiento de voz. El micrófono no se captura.",
   captureStart: "Iniciar captura",
   captureStop: "Detener captura",
   captureIdle: "Sin capturar",
