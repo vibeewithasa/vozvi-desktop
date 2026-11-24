@@ -45,3 +45,5 @@ The app stores the locale in WebView storage under `vozvi.ui.locale`. Reproducin
 Observed during F0-03 and F0-04. These are observations, not requirements (see the README for minimums).
 
 Windows 11 (build 26200) x64; Node 22.16.0; pnpm 10.34.9; Rust 1.100.0 (MSVC target); Tauri CLI 2.12.6; Vite 8.3.8; TypeScript 6.0.3; Vitest 5.1.1; ESLint 10.15.0; Visual Studio Build Tools 2026 with MSVC 14.52 and Windows SDK 10.0.26100; WebView2 Runtime 157.0.4341.60.
+
+Hardware and call-audio validation (F1-06) has its own protocol, scripts and evidence in [AUDIO_VALIDATION.md](AUDIO_VALIDATION.md).
