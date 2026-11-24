@@ -3,6 +3,7 @@ use serde::Serialize;
 mod audio_devices;
 mod loopback;
 mod pipeline;
+mod session;
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct AppInfo {
@@ -40,46 +41,69 @@ async fn validate_device_selection(
     Ok(audio_devices::check_selection(&list, &selection))
 }
 
-type Capture = std::sync::Arc<loopback::CaptureController>;
+type Capture = std::sync::Arc<session::SessionController>;
 
-/// Starts the diagnostic loopback capture. Only an explicit user action calls this.
-/// Never falls back to another device; fails if a capture is already running.
-#[tauri::command]
-async fn start_capture(
-    capture: tauri::State<'_, Capture>,
-    selection: audio_devices::DeviceSelection,
-) -> Result<loopback::CaptureStatus, loopback::CaptureError> {
-    let capture = Capture::clone(&capture);
-    tauri::async_runtime::spawn_blocking(move || capture.start(selection))
+/// Runs a blocking lifecycle operation off the UI thread.
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, loopback::CaptureError> {
+    tauri::async_runtime::spawn_blocking(job)
         .await
         .map_err(|e| {
             loopback::CaptureError::new(
                 loopback::ErrorCode::StartFailed,
                 format!("capture task failed: {e}"),
             )
-        })?
+        })
 }
 
-/// Stops the capture and releases native resources. Safe to call at any time.
+/// Starts a new capture session (first segment). Only an explicit user action calls this.
+/// Never falls back to another device; fails unless the session state is idle.
+#[tauri::command]
+async fn start_capture(
+    capture: tauri::State<'_, Capture>,
+    selection: audio_devices::DeviceSelection,
+) -> Result<session::SessionStatus, loopback::CaptureError> {
+    let capture = Capture::clone(&capture);
+    blocking(move || capture.start(selection)).await?
+}
+
+/// Pauses the session: releases the native capture and discards queued audio.
+#[tauri::command]
+async fn pause_capture(
+    capture: tauri::State<'_, Capture>,
+) -> Result<session::SessionStatus, loopback::CaptureError> {
+    let capture = Capture::clone(&capture);
+    blocking(move || capture.pause()).await?
+}
+
+/// Resumes a paused session on the originally selected output (a new capture segment).
+#[tauri::command]
+async fn resume_capture(
+    capture: tauri::State<'_, Capture>,
+) -> Result<session::SessionStatus, loopback::CaptureError> {
+    let capture = Capture::clone(&capture);
+    blocking(move || capture.resume()).await?
+}
+
+/// Ends the session and releases native resources. Safe to call at any time.
 #[tauri::command]
 async fn stop_capture(
     capture: tauri::State<'_, Capture>,
-) -> Result<loopback::CaptureStatus, String> {
+) -> Result<session::SessionStatus, loopback::CaptureError> {
     let capture = Capture::clone(&capture);
-    tauri::async_runtime::spawn_blocking(move || capture.stop())
-        .await
-        .map_err(|e| format!("capture task failed: {e}"))
+    blocking(move || capture.stop()).await
 }
 
-/// Bounded counters and a coarse level; never audio.
+/// Session state, bounded counters and a coarse level; never audio.
 #[tauri::command]
-fn capture_status(capture: tauri::State<'_, Capture>) -> loopback::CaptureStatus {
+fn capture_status(capture: tauri::State<'_, Capture>) -> session::SessionStatus {
     capture.status()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let capture: Capture = std::sync::Arc::new(loopback::system_controller());
+    let capture: Capture = std::sync::Arc::new(session::system_controller());
     tauri::Builder::default()
         .manage(capture)
         .invoke_handler(tauri::generate_handler![
@@ -87,6 +111,8 @@ pub fn run() {
             list_output_devices,
             validate_device_selection,
             start_capture,
+            pause_capture,
+            resume_capture,
             stop_capture,
             capture_status
         ])

@@ -1,7 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { DeviceSelection } from "./outputDevices";
 
-export type CaptureState = "idle" | "capturing" | "error";
+/**
+ * Lifecycle state of the capture session. The native controller is the only authority;
+ * the UI displays what it reports and never infers that audio is being captured.
+ */
+export type CaptureState =
+  | "idle"
+  | "starting"
+  | "capturing"
+  | "pausing"
+  | "paused"
+  | "resuming"
+  | "stopping"
+  | "error";
 
 export type CaptureErrorCode =
   | "alreadyRunning"
@@ -11,6 +23,8 @@ export type CaptureErrorCode =
   | "captureFailed"
   | "unsupportedFormat"
   | "shutdownIncomplete"
+  | "invalidState"
+  | "invalidEndpoint"
   | "unsupportedPlatform";
 
 export type StreamFormat = {
@@ -20,7 +34,7 @@ export type StreamFormat = {
   sampleFormat: string;
 };
 
-/** Pipeline diagnostics: counters only, never audio. */
+/** Pipeline diagnostics of the current segment: counters only, never audio. */
 export type PipelineStatus = {
   inputSampleRate: number;
   outputSampleRate: number;
@@ -39,7 +53,7 @@ export type PipelineStatus = {
   consumerActive: boolean;
 };
 
-/** Counters and a coarse level only. Raw audio never reaches the frontend. */
+/** Counters and a coarse level of the current segment. Raw audio never reaches the frontend. */
 export type CaptureStats = {
   framesCaptured: number;
   buffers: number;
@@ -51,35 +65,78 @@ export type CaptureStats = {
 
 export type CaptureError = { code: CaptureErrorCode; detail: string };
 
+/** Counters summed over every segment of the session. */
+export type SessionTotals = {
+  sourceFrames: number;
+  chunksProduced: number;
+  chunksConsumed: number;
+  chunksDropped: number;
+  /** Still queued when a segment ended; discarded, never processed afterwards. */
+  chunksDiscarded: number;
+  discontinuities: number;
+  lossMarkers: number;
+};
+
+/** Non-sensitive metadata of the logical session. */
+export type SessionInfo = {
+  id: number;
+  /** Segment that is capturing, or that captured last. */
+  segment: number;
+  pauses: number;
+  resumes: number;
+  activeMs: number;
+  pausedMs: number;
+  totals: SessionTotals;
+};
+
+/** Whether native resources are verified released. */
+export type CleanupState = "clean" | "workerPending" | "consumerPending";
+
 export type CaptureStatus = {
+  /**
+   * Strictly increases with every status the native controller builds. A status is applied
+   * only if its revision is newer than the last applied one, so replies that arrive out of
+   * order (polls, command results) cannot roll the displayed state back.
+   */
+  revision: number;
   state: CaptureState;
+  session: SessionInfo | null;
   format: StreamFormat | null;
   stats: CaptureStats;
   pipeline: PipelineStatus | null;
+  /** Last recoverable error, kept until the next successful operation. */
   error: CaptureError | null;
+  cleanup: CleanupState;
 };
 
 export const startCapture = (selection: DeviceSelection) =>
   invoke<CaptureStatus>("start_capture", { selection });
 
+export const pauseCapture = () => invoke<CaptureStatus>("pause_capture");
+
+export const resumeCapture = () => invoke<CaptureStatus>("resume_capture");
+
 export const stopCapture = () => invoke<CaptureStatus>("stop_capture");
 
 export const captureStatus = () => invoke<CaptureStatus>("capture_status");
 
+const KNOWN_CODES: CaptureErrorCode[] = [
+  "alreadyRunning",
+  "noDefaultDevice",
+  "endpointUnavailable",
+  "startFailed",
+  "captureFailed",
+  "unsupportedFormat",
+  "shutdownIncomplete",
+  "invalidState",
+  "invalidEndpoint",
+  "unsupportedPlatform",
+];
+
 /** Maps a rejected IPC call to a known error code. */
 export function errorCodeOf(error: unknown): CaptureErrorCode {
   const code = (error as { code?: unknown } | null)?.code;
-  const known: CaptureErrorCode[] = [
-    "alreadyRunning",
-    "noDefaultDevice",
-    "endpointUnavailable",
-    "startFailed",
-    "captureFailed",
-    "unsupportedFormat",
-    "shutdownIncomplete",
-    "unsupportedPlatform",
-  ];
-  return known.includes(code as CaptureErrorCode)
+  return KNOWN_CODES.includes(code as CaptureErrorCode)
     ? (code as CaptureErrorCode)
     : "startFailed";
 }

@@ -59,10 +59,31 @@ const en = {
   captureErrorEndpoint: "The selected output device is not available.",
   captureErrorAlready: "A capture is already running.",
   captureErrorStart: "Capture could not start. Try another output device.",
-  captureErrorFailed: "Capture stopped unexpectedly. Start it again.",
+  captureErrorFailed: "Capture stopped unexpectedly. Resume to try again, or stop the session.",
   captureErrorShutdown:
     "The previous capture has not released the audio device yet. Wait a moment and try again.",
   captureErrorUnsupported: "Audio capture is only supported on Windows.",
+  captureErrorInvalid: "That action is not available in the current capture state.",
+  captureErrorInvalidEndpoint: "The selected endpoint is not a valid output device. Choose another output.",
+  captureStatusUnknown:
+    "Capture status unknown. Reconnecting to the audio controller… Stop is available in case a capture is still running.",
+  capturePause: "Pause capture",
+  captureResume: "Resume capture",
+  captureStateStarting: "Starting capture…",
+  captureStatePausing: "Pausing: releasing the audio device…",
+  captureStatePaused: "Capture paused. Vozvi is not collecting audio.",
+  captureStateResuming: "Resuming capture…",
+  captureStateStopping: "Stopping: releasing the audio device…",
+  captureStateError: "Capture needs attention. Resume to try again, or stop the session.",
+  captureCleanupPending: "Waiting for the audio device to be released…",
+  captureResumeFailed:
+    "Resume failed and the session is still paused. Try again, or stop the session to choose another output.",
+  sessionInfo: "Session {session}, segment {segment}",
+  sessionCounts: "Pauses: {pauses}, resumes: {resumes}",
+  sessionDuration: "Active: {active} s, paused: {paused} s",
+  sessionFrames: "Frames captured in the session: {count}",
+  sessionChunks:
+    "Session chunks: {produced} produced, {consumed} consumed, {dropped} dropped (overload), {discarded} discarded at pause or stop",
 } as const;
 
 export type MessageKey = keyof typeof en;
@@ -119,10 +140,32 @@ const es: Messages = {
   captureErrorEndpoint: "El dispositivo de salida seleccionado no está disponible.",
   captureErrorAlready: "Ya hay una captura en curso.",
   captureErrorStart: "No se pudo iniciar la captura. Prueba con otro dispositivo de salida.",
-  captureErrorFailed: "La captura se detuvo inesperadamente. Vuelve a iniciarla.",
+  captureErrorFailed:
+    "La captura se detuvo inesperadamente. Reanuda para intentarlo de nuevo, o detén la sesión.",
   captureErrorShutdown:
     "La captura anterior aún no ha liberado el dispositivo de audio. Espera un momento y vuelve a intentarlo.",
   captureErrorUnsupported: "La captura de audio solo es compatible con Windows.",
+  captureErrorInvalid: "Esa acción no está disponible en el estado actual de la captura.",
+  captureErrorInvalidEndpoint: "El punto de conexión seleccionado no es un dispositivo de salida válido. Elige otra salida.",
+  captureStatusUnknown:
+    "Estado de la captura desconocido. Reconectando con el controlador de audio… Detener sigue disponible por si una captura continúa activa.",
+  capturePause: "Pausar captura",
+  captureResume: "Reanudar captura",
+  captureStateStarting: "Iniciando captura…",
+  captureStatePausing: "Pausando: liberando el dispositivo de audio…",
+  captureStatePaused: "Captura en pausa. Vozvi no está recopilando audio.",
+  captureStateResuming: "Reanudando captura…",
+  captureStateStopping: "Deteniendo: liberando el dispositivo de audio…",
+  captureStateError: "La captura necesita atención. Reanuda para intentarlo de nuevo, o detén la sesión.",
+  captureCleanupPending: "Esperando a que se libere el dispositivo de audio…",
+  captureResumeFailed:
+    "No se pudo reanudar y la sesión sigue en pausa. Inténtalo de nuevo, o detén la sesión para elegir otra salida.",
+  sessionInfo: "Sesión {session}, segmento {segment}",
+  sessionCounts: "Pausas: {pauses}, reanudaciones: {resumes}",
+  sessionDuration: "Activa: {active} s, en pausa: {paused} s",
+  sessionFrames: "Fotogramas capturados en la sesión: {count}",
+  sessionChunks:
+    "Fragmentos de la sesión: {produced} producidos, {consumed} consumidos, {dropped} perdidos (sobrecarga), {discarded} eliminados al pausar o detener",
 };
 
 export const MESSAGES: Record<Locale, Messages> = { en, es };

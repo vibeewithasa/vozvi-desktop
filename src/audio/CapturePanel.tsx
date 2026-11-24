@@ -1,17 +1,22 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale } from "../i18n";
 import type { MessageKey } from "../i18n/translations";
 import {
   captureStatus,
   errorCodeOf,
+  pauseCapture,
+  resumeCapture,
   startCapture,
   stopCapture,
   type CaptureErrorCode,
+  type CaptureState,
   type CaptureStatus,
 } from "./capture";
 import type { DeviceSelection } from "./outputDevices";
 
 const POLL_MS = 500;
+
+type Action = "start" | "pause" | "resume" | "stop";
 
 const ERROR_TEXT: Record<CaptureErrorCode, MessageKey> = {
   alreadyRunning: "captureErrorAlready",
@@ -21,70 +26,165 @@ const ERROR_TEXT: Record<CaptureErrorCode, MessageKey> = {
   captureFailed: "captureErrorFailed",
   unsupportedFormat: "captureErrorFormat",
   shutdownIncomplete: "captureErrorShutdown",
+  invalidState: "captureErrorInvalid",
+  invalidEndpoint: "captureErrorInvalidEndpoint",
   unsupportedPlatform: "captureErrorUnsupported",
 };
 
+/** Text for each state the native controller can report. */
+const STATE_TEXT: Record<CaptureState, MessageKey> = {
+  idle: "captureIdle",
+  starting: "captureStateStarting",
+  capturing: "captureActive",
+  pausing: "captureStatePausing",
+  paused: "captureStatePaused",
+  resuming: "captureStateResuming",
+  stopping: "captureStateStopping",
+  error: "captureStateError",
+};
+
+/** Text while a request is in flight and the native state has not changed yet. */
+const PENDING_TEXT: Record<Action, MessageKey> = {
+  start: "captureStateStarting",
+  pause: "captureStatePausing",
+  resume: "captureStateResuming",
+  stop: "captureStateStopping",
+};
+
+const TRANSITIONAL: CaptureState[] = ["starting", "pausing", "resuming", "stopping"];
+
+const seconds = (ms: number) => Math.round(ms / 1000);
+
 type Props = {
   selection: DeviceSelection;
-  /** Called when a capture becomes active or inactive, so the device list can be locked. */
+  /**
+   * Called with `true` while a capture session exists (including paused) or a request is in
+   * flight, so the output device cannot be changed under it.
+   */
   onActiveChange: (active: boolean) => void;
 };
 
-/** Explicit start/stop of the diagnostic loopback capture. Shows counters only. */
+/**
+ * Explicit start, pause, resume and stop of the diagnostic loopback capture. The native
+ * session controller is the only authority: this panel shows its state and never decides
+ * on its own that audio is, or is no longer, being captured. Shows counters only.
+ */
 export function CapturePanel({ selection, onActiveChange }: Props) {
   const { t } = useLocale();
   const [status, setStatus] = useState<CaptureStatus | null>(null);
   const [error, setError] = useState<CaptureErrorCode | null>(null);
-  const [busy, setBusy] = useState(false);
-  const capturing = status?.state === "capturing";
+  const [pending, setPending] = useState<Action | null>(null);
+  /**
+   * The native state is unknown until the first status arrives, and again whenever a status
+   * request fails. While unknown the panel never assumes the controller is idle.
+   */
+  const [unknown, setUnknown] = useState(true);
+  /** Bumped by every user action: errors of superseded requests are ignored. */
+  const seq = useRef(0);
+  /** Revision of the newest native status applied; older ones are discarded. */
+  const lastRevision = useRef(0);
+  /** At most one status poll is in flight at a time. */
+  const pollInFlight = useRef(false);
+
+  /**
+   * Applies a native status unless it is older than one already applied. The revision is
+   * assigned natively in build order, so this holds for poll replies and command replies
+   * alike, however they are reordered on the way back.
+   */
+  const accept = useCallback((next: CaptureStatus) => {
+    if (next.revision <= lastRevision.current) return;
+    lastRevision.current = next.revision;
+    setStatus(next);
+    setUnknown(false);
+  }, []);
+
+  const native: CaptureState = status?.state ?? "idle";
+  const active = native !== "idle";
+  const reconciling = active || unknown;
 
   useEffect(() => {
-    if (!capturing) return;
-    const timer = setInterval(() => {
+    onActiveChange(active || unknown || pending !== null);
+  }, [active, unknown, pending, onActiveChange]);
+
+  // Reconcile with the native controller: immediately, and then for as long as a session
+  // exists or the state is unknown, so a worker that ended on its own, a recovery or a
+  // cleanup that finished late is noticed and a failed request is retried.
+  useEffect(() => {
+    let alive = true;
+    const tick = () => {
+      if (pollInFlight.current) return;
+      pollInFlight.current = true;
       captureStatus()
         .then((next) => {
-          if (next.state === "capturing") {
-            setStatus(next);
-          } else {
-            // The native capture ended on its own (for example the device was removed).
-            setStatus(null);
-            setError(next.error?.code ?? "captureFailed");
-            onActiveChange(false);
-          }
+          if (alive) accept(next);
         })
         .catch(() => {
-          setStatus(null);
-          setError("captureFailed");
-          onActiveChange(false);
+          if (alive) setUnknown(true);
+        })
+        .finally(() => {
+          pollInFlight.current = false;
         });
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [capturing, onActiveChange]);
+    };
+    tick();
+    const timer = reconciling ? setInterval(tick, POLL_MS) : undefined;
+    return () => {
+      alive = false;
+      if (timer) clearInterval(timer);
+    };
+  }, [reconciling, accept]);
 
-  const start = async () => {
-    setBusy(true);
+  const run = async (action: Action) => {
+    const mine = ++seq.current;
+    setPending(action);
     setError(null);
     try {
-      setStatus(await startCapture(selection));
-      onActiveChange(true);
+      const next =
+        action === "start"
+          ? await startCapture(selection)
+          : action === "pause"
+            ? await pauseCapture()
+            : action === "resume"
+              ? await resumeCapture()
+              : await stopCapture();
+      accept(next);
     } catch (e) {
+      if (mine !== seq.current) return; // a newer request (for example stop) owns the outcome
       setError(errorCodeOf(e));
+      // The request failed or was interrupted: ask the native controller what is true now.
+      try {
+        accept(await captureStatus());
+      } catch {
+        setUnknown(true);
+      }
     } finally {
-      setBusy(false);
+      if (mine === seq.current) setPending(null);
     }
   };
 
-  const stop = async () => {
-    setBusy(true);
-    try {
-      await stopCapture();
-    } finally {
-      setStatus(null);
-      onActiveChange(false);
-      setBusy(false);
-    }
-  };
+  const transitional = TRANSITIONAL.includes(native);
+  const busy = pending !== null || transitional;
+  const recoverable =
+    native === "error" && status?.cleanup === "clean" && status.error?.code !== "shutdownIncomplete";
+  // Start needs a confirmed idle: a failed or missing status never counts as idle.
+  const canStart = !busy && !unknown && native === "idle";
+  const canPause = !busy && !unknown && native === "capturing";
+  const canResume = !busy && !unknown && (native === "paused" || recoverable);
+  // Stop is always available once anything is happening, even while another request is
+  // pending: the native controller lets it supersede that request.
+  // While the state is unknown a capture may still be running, so Stop stays available.
+  const canStop =
+    pending !== "stop" && native !== "stopping" && (active || unknown || pending !== null);
 
+  const stateText: MessageKey = transitional
+    ? STATE_TEXT[native]
+    : pending
+      ? PENDING_TEXT[pending]
+      : unknown
+        ? "captureStatusUnknown"
+        : STATE_TEXT[native];
+  const alertCode = error ?? status?.error?.code ?? null;
+
+  const session = status?.session ?? null;
   const stats = status?.stats;
   const format = status?.format;
   const pipeline = status?.pipeline;
@@ -94,19 +194,49 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
       <h2 id="capture-heading">{t("captureHeading")}</h2>
       <p>{t("captureNotice")}</p>
 
-      <p role="status">{t(capturing ? "captureActive" : "captureIdle")}</p>
-      {error && <p role="alert">{t(ERROR_TEXT[error])}</p>}
+      <p role="status">{t(stateText)}</p>
+      {status && status.cleanup !== "clean" && <p>{t("captureCleanupPending")}</p>}
+      {alertCode && <p role="alert">{t(ERROR_TEXT[alertCode])}</p>}
+      {native === "paused" && status?.error && <p>{t("captureResumeFailed")}</p>}
 
       <div className="capture-actions">
-        <button type="button" onClick={() => void start()} disabled={busy || capturing}>
+        <button type="button" onClick={() => void run("start")} disabled={!canStart}>
           {t("captureStart")}
         </button>
-        <button type="button" onClick={() => void stop()} disabled={busy || !capturing}>
+        <button type="button" onClick={() => void run("pause")} disabled={!canPause}>
+          {t("capturePause")}
+        </button>
+        <button type="button" onClick={() => void run("resume")} disabled={!canResume}>
+          {t("captureResume")}
+        </button>
+        <button type="button" onClick={() => void run("stop")} disabled={!canStop}>
           {t("captureStop")}
         </button>
       </div>
 
-      {capturing && stats && format && (
+      {session && (
+        <ul className="capture-stats">
+          <li>{t("sessionInfo", { session: session.id, segment: session.segment })}</li>
+          <li>{t("sessionCounts", { pauses: session.pauses, resumes: session.resumes })}</li>
+          <li>
+            {t("sessionDuration", {
+              active: seconds(session.activeMs),
+              paused: seconds(session.pausedMs),
+            })}
+          </li>
+          <li>{t("sessionFrames", { count: session.totals.sourceFrames })}</li>
+          <li>
+            {t("sessionChunks", {
+              produced: session.totals.chunksProduced,
+              consumed: session.totals.chunksConsumed,
+              dropped: session.totals.chunksDropped,
+              discarded: session.totals.chunksDiscarded,
+            })}
+          </li>
+        </ul>
+      )}
+
+      {native === "capturing" && stats && format && (
         <ul className="capture-stats">
           <li>
             {t("captureFormat", {

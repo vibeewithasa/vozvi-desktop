@@ -4,10 +4,10 @@
 
 | Activity | Scope | Status |
 |---|---|---|
-| F1-01 | Output device enumeration and selection | Implemented |
-| F1-02 | Basic native WASAPI Loopback acquisition (explicit start/stop, counters only) | Implemented, diagnostic increment |
-| F1-03 | Processing, resampling and buffer pipeline (16 kHz mono, bounded queue; see [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md)) | Implemented, no STT |
-| F1-04 | Complete capture lifecycle (pause/resume, sessions) | Not implemented |
+| F1-01 | Output device enumeration and selection | Complete |
+| F1-02 | Basic native WASAPI Loopback acquisition (explicit start/stop, counters only) | Complete |
+| F1-03 | Processing, resampling and buffer pipeline (16 kHz mono, bounded queue; see [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md)) | Complete after merge, no STT |
+| F1-04 | Complete capture lifecycle (start, pause, resume, stop; see [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md)) | Implemented in the F1-04 branch |
 | F1-05 | Device hot-plug, disconnect and automatic recovery | Not implemented |
 | F1-06 | Testing with real, authorized call audio | Not implemented |
 
@@ -20,7 +20,7 @@ Discovery and selection never open, stream, capture or store audio; capture is t
 ## Scope
 
 - Lists active Windows playback (render) endpoints, shows which one Windows treats as the default, lets the user choose "System default", "Windows communications default" or one explicit device, and refreshes on demand.
-- Output endpoints only. Capture endpoints (microphones) are not enumerated and `eCapture` is never used.
+- Output endpoints only. Capture endpoints (microphones) are not listed and no audio client is ever activated on one. The output-only contract is enforced at the native boundary: esolve_device reads IMMEndpoint::GetDataFlow and the device state **before** handing a device out, and rejects anything that is not an active eRender endpoint (invalidEndpoint for an input endpoint, endpointUnavailable for an inactive or missing one). Malformed endpoint IDs (empty, blank, control characters, over 512 characters) are rejected before any native call and also return invalidEndpoint. There is never a fallback to another endpoint. One ignored real-Windows test enumerates an input endpoint ID (a property read only) and checks that the resolver rejects it without activating anything.
 - The selection lives in frontend memory and is lost on restart. There is no persistence (no SQLite or settings file) until a separate design decision.
 - The interface language, this selection and the future interview transcription language are three independent settings.
 
@@ -55,7 +55,7 @@ Both are async and run enumeration on a worker thread, so the UI never blocks. E
 
 ## Loopback capture (F1-02, diagnostic increment)
 
-An explicit **Start capture** button begins a WASAPI Loopback capture of the selected output; **Stop capture** ends it. Nothing runs before the click and there is no background recorder. It is a diagnostic: it proves frames arrive and reports counters, nothing more. There is no STT, no AI call, no persistence and no microphone.
+An explicit **Start capture** button begins a WASAPI Loopback capture of the selected output; **Pause**, **Resume** and **Stop** control the session (see [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md), which supersedes the lifecycle and IPC description below where they differ). Nothing runs before the click and there is no background recorder. It is a diagnostic: it proves frames arrive and reports counters, nothing more. There is no STT, no AI call, no persistence and no microphone.
 
 ### Native implementation (`src-tauri/src/loopback.rs`)
 
@@ -64,19 +64,13 @@ An explicit **Start capture** button begins a WASAPI Loopback capture of the sel
 - **Format:** the real endpoint mix format is read and validated before the stream is created (including valid bits and channel mask for extensible formats). Unsupported or inconsistent layouts fail the start with `unsupportedFormat` instead of being interpreted; supported layouts, downmix and resampling are in [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md).
 - **Reading:** the worker polls every 10 ms (so a stop request is noticed even when the device is silent, because loopback delivers no packets while nothing plays). Each packet is read with `GetBuffer`/`ReleaseBuffer` in matched pairs, flagged `SILENT` buffers are not read and count as zero level, and `DATA_DISCONTINUITY` buffers are counted.
 - **Processing:** each packet goes through the native pipeline (decode, downmix, 16 kHz resampling, 20 ms chunks, bounded queue, diagnostic consumer) and is discarded; only counters and a peak level are kept. Audio is never stored, logged, uploaded or sent through IPC.
-- **Lifecycle and concurrency:** `CaptureController` keeps a small state machine (`Idle`, `Starting`, `Active`, `Stopping`, `Lingering`) under one short-held lock; the long waits (stream readiness, joining the worker) happen outside it, so `stop` is never blocked behind initialization. Every start creates a fresh per-session record that only its own worker writes to, so a stale worker can never overwrite a newer session. At most one worker owns the device: a second or concurrent start returns `alreadyRunning`, concurrent stops are safe and idempotent, and a stop during initialization cancels the start. A failure after the stream is ready makes the worker release everything itself and the status shows `error` until the user acts.
-- **Bounded shutdown:** a stop signals the worker and waits at most 3 s (start waits at most 10 s for readiness). If the worker is stuck in a driver call and does not return, the controller does **not** claim the device is released: the status is `error` with `shutdownIncomplete`, no new capture can start, and the handle is kept (never detached or force-terminated, because the worker thread must free its own COM objects). It is reaped as soon as the driver call returns; if it never does, only ending the process releases it. App exit also stops the worker with the same bounded wait.
+- **Lifecycle and concurrency (segment engine):** `CaptureController` owns one capture *segment* and is driven by the session controller in `src-tauri/src/session.rs`; it keeps a small state machine (`Idle`, `Starting`, `Active`, `Stopping`, `Lingering`) under one short-held lock; the long waits (stream readiness, joining the worker) happen outside it, so `stop` is never blocked behind initialization. Every start creates a fresh per-session record that only its own worker writes to, so a stale worker can never overwrite a newer session. At most one worker owns the device: a second or concurrent start returns `alreadyRunning`, concurrent stops are safe and idempotent, and a stop during initialization cancels the start. A failure after the stream is ready makes the worker release everything itself and the status shows `error` until the user acts.
+- **Bounded shutdown:** a stop signals the worker and waits at most 3 s (start waits at most 10 s for readiness). If the worker is stuck in a driver call and does not return, the controller does **not** claim the device is released: the status is `error` with `shutdownIncomplete`, no new capture can start, and the handle is kept (never detached or force-terminated, because the worker thread must free its own COM objects). It is reaped as soon as the driver call returns; if it never does, only ending the process releases it. The one exception is dropping the controller itself with a worker still stuck, which abandons the thread explicitly and counts it (see [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md#dropping-a-controller-with-a-stuck-worker)). App exit also stops the worker with the same bounded wait.
 - **Buffer safety:** the mix-format metadata is validated before any byte is interpreted (non-zero rate, channels and block size, block size consistent with channels and sample size); packet sizes are checked and capped; every `GetBuffer` is released exactly once through a drop guard, so an early return or panic cannot leak a packet; non-finite float samples are ignored.
 
 ### IPC
 
-| Command | Argument | Returns |
-|---|---|---|
-| `start_capture` | `DeviceSelection` | `CaptureStatus`, or a rejected `{ code, detail }` |
-| `stop_capture` | none | `CaptureStatus` (idle) |
-| `capture_status` | none | `CaptureStatus` |
-
-`CaptureStatus` = `{ state: "idle" | "capturing" | "error", format: { sampleRate, channels, sampleFormat } | null, stats: { framesCaptured, buffers, silentBuffers, discontinuities, level }, pipeline: PipelineStatus | null, error }`. `level` is the peak (0..1) of the mono mix since the previous read, or `null` when no audio arrived since then. `PipelineStatus` is described in [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md). The UI polls `capture_status` every 500 ms only while capturing. While capturing, the device list is locked.
+Commands `start_capture`, `pause_capture`, `resume_capture`, `stop_capture` and `capture_status` return a `SessionStatus`; the full contract (states, session and segment metadata, counters, error codes) is in [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md#ipc-contract). `stats.level` is the peak (0..1) of the mono mix since the previous read, or `null` when no audio arrived since then. `PipelineStatus` is described in [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md). The UI polls `capture_status` every 500 ms while a session exists. While a session exists (including paused), the device list is locked.
 
 ### Privacy and the mixed-audio notice
 
@@ -86,7 +80,7 @@ Loopback captures the **entire output mix** of the device: the interviewer, musi
 
 - A silent endpoint delivers no frames, so frame counts stay at 0 until something plays on it.
 - Counters and level are not a quality measurement and say nothing about intelligibility.
-- Capture follows the endpoint chosen at start; changing the Windows default or removing the device mid-capture is not tracked (F1-05).
+- Capture follows the endpoint chosen at start (and re-resolves it on resume); changing the Windows default or removing the device mid-capture is not tracked (F1-05).
 - The WASAPI buffer is 200 ms and the worker polls every 10 ms; no end-to-end latency has been measured.
 ## Tests
 
@@ -104,7 +98,7 @@ Loopback captures the **entire output mix** of the device: the interviewer, musi
 4. Change the Windows default in Sound settings, press "Refresh devices" and confirm the label follows it.
 5. Disable the device you selected in Sound settings, press "Refresh devices" and confirm the notice and the fall back to System default.
 6. Switch the interface language and confirm the section is translated.
-7. Capture check (F1-02): select the output that will play authorized test audio, press "Start capture", play a short known sound, and confirm the frame count rises and the signal level responds; press "Stop capture" and confirm it returns to "Not capturing". Press start and stop again. Confirm the app is absent from the Windows microphone-use indicator. Do not use real interview audio.
+7. Capture check (F1-02, F1-04): select the output that will play authorized test audio, press "Start capture", play a short known sound, and confirm the frame count rises and the signal level responds; press "Pause capture", confirm the state reads paused and the session frame total stops rising while the sound keeps playing; press "Resume capture" and confirm a new segment with the total rising again; press "Stop capture" and confirm it returns to "Not capturing". Press start and stop again. Confirm the app is absent from the Windows microphone-use indicator. Do not use real interview audio.
 
 Machines with a single playback device can only verify steps 2, 3 (default only) and 6.
 

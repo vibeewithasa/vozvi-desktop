@@ -1,6 +1,6 @@
 # Audio processing pipeline (F1-03)
 
-Status: **implemented** as a native, bounded, in-memory pipeline between the loopback capture ([AUDIO_DEVICES.md](AUDIO_DEVICES.md)) and a future speech-to-text stage. There is **no STT**, no engine selection, no persistence and no audio outside native memory. F1-04 (full lifecycle, pause/resume), F1-05 (device changes and recovery) and F1-06 (authorized call-audio testing) are **not implemented**; neither F1 nor Gate H1 is complete.
+Status: **implemented** as a native, bounded, in-memory pipeline between the loopback capture ([AUDIO_DEVICES.md](AUDIO_DEVICES.md)) and a future speech-to-text stage. There is **no STT**, no engine selection, no persistence and no audio outside native memory. The capture session lifecycle (start, pause, resume, stop; F1-04) is described in [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md): each capture *segment* builds a fresh pipeline and a pause or stop discards everything still queued. F1-05 (device changes and recovery) and F1-06 (authorized call-audio testing) are **not implemented**; neither F1 nor Gate H1 is complete.
 
 ## Data flow
 
@@ -59,6 +59,7 @@ Identical content on all channels keeps its level; silence stays silence. **Limi
 - Streaming and stateful: input of any packet size is accumulated into a fixed input chunk (about 10 ms of source, `rate / 100` frames) and filter state persists across packets. Output does not depend on how Windows slices the stream (tested for packet sizes from 1 frame to one second).
 - Non-integer ratios (44.1 kHz to 16 kHz) are handled by the FFT resampler's rational ratio. When the source is already 16 kHz the data passes through untouched.
 - Group delay is discarded so output aligns with input. Measured by the resampler API: 80 output frames (5 ms) for 44.1 and 48 kHz and 27 frames (1.7 ms) for 96 kHz. **Algorithmic latency** (one input chunk plus that delay): about **15 ms** for 44.1 and 48 kHz and about **11.7 ms** for 96 kHz.
+- A segment that follows a pause (a resume) is built with `after_gap`: its first chunk is flagged `discontinuity` even when the source reports none, on a fresh resampler and an empty accumulator, so the paused interval is never presented as continuous audio.
 - Discontinuities (`DATA_DISCONTINUITY`): the resampler state and the partially filled chunk (up to 19.9 ms) are discarded, and the next chunk is flagged `discontinuity`. A discontinuity flag also appears on the first packet of a stream.
 - Silent packets are never read; they are fed as zeros so time keeps advancing.
 - Preallocated scratch buffers are sized for 4096-frame steps; larger packets are processed in slices, so memory does not depend on packet size. A packet claiming more than 1 MiB is rejected as corrupt.
@@ -68,11 +69,11 @@ Identical content on all channels keeps its level; silence stays silence. **Limi
 - Fixed capacity: **150 chunks = 3 s = 187.5 KiB** of samples (150 x 1280 B), never resized. Each chunk is a 1280 B allocation (one per 20 ms); nothing is allocated per sample.
 - **The capture worker never waits for the consumer.** `push` holds a short lock; when the queue is full the **oldest** chunk is discarded so the consumer works on recent audio. Each discard increments `chunksDropped`, and the chunk that now follows the gap carries `loss_before`; sequence numbers keep increasing across drops, so gaps are also visible as jumps. Dropped audio is never reported as delivered.
 - Diagnostics: queue depth, high-water mark, capacity, produced, consumed and dropped chunks, loss markers, discontinuity markers and ordering violations (must stay 0).
-- On stop the consumer thread is joined and anything still queued is released.
+- On pause or stop the consumer is asked to cancel and is joined (bounded, see below) and anything still queued is released: it is counted as discarded and never processed afterwards. A new segment gets a new queue.
 
 ## Consumer interface
 
-`pipeline::consumer::ChunkConsumer::consume(AudioChunk)` is the seam for the future STT stage. Each `AudioChunk` carries: session id, sequence number, sample rate, index of its first sample on the session timeline, source frames consumed up to its end, capture time, `discontinuity` and `loss_before` flags, and the samples. Chunks are delivered in sequence order on the consumer thread.
+`pipeline::consumer::ChunkConsumer::consume(AudioChunk, &CancelToken)` is the seam for the future STT stage. A consumer must return promptly and poll the `CancelToken` inside long operations; a consumer that ignores it keeps its thread, and shutdown is reported as incomplete (`consumerPending`) rather than as released. Threads are never detached or terminated (see [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md#consumer-shutdown-contract)). Each `AudioChunk` carries: session id, segment number (1 for the first capture of a session, plus one per resume), sequence number (restarts per segment), sample rate, index of its first sample on the session timeline, source frames consumed up to its end, capture time, `discontinuity` and `loss_before` flags, and the samples. Chunks are delivered in sequence order on the consumer thread.
 
 F1-03 ships only `DiscardConsumer`: it checks order, counts chunks, samples and markers, and drops the audio. It never logs, stores or forwards sample values, and it never sends audio to React or creates files.
 
@@ -105,5 +106,5 @@ Manual (Windows hardware, local): see [AUDIO_DEVICES.md](AUDIO_DEVICES.md#manual
 - Only the layouts listed above; surround content beyond the mask rules is mixed with the documented policy, not a speech-optimized one.
 - No automatic gain, noise suppression or voice-activity detection.
 - Overload behavior is verified with the diagnostic consumer and tests, not with a real STT consumer.
-- No device-change recovery (F1-05) and no pause/resume (F1-04).
+- No device-change recovery (F1-05).
 - The Tauri `csp: null` issue in [SECURITY.md](SECURITY.md) remains release-blocking.
