@@ -55,6 +55,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks on a Windows runner for pul
 - [Security](docs/SECURITY.md): known issues (including the CSP), data boundaries, acceptance criteria.
 - [Audio pipeline](docs/AUDIO_PIPELINE.md): normalization, resampling, bounded queue and consumer interface (F1-03).
 - [Capture lifecycle](docs/CAPTURE_LIFECYCLE.md): session state machine, pause/resume/stop contracts, ownership and shutdown (F1-04).
+- [Device recovery](docs/DEVICE_RECOVERY.md): device monitor, role following, bounded recovery and output-only validation (F1-05).
 - [Audio devices](docs/AUDIO_DEVICES.md): output device discovery and selection (F1-01), contract and manual verification.: commands, coverage, manual checklist.
 - [Git workflow](docs/GIT_WORKFLOW.md): branch and PR policy, local safeguard, secret-review checklist.
 - [STT benchmark protocol](docs/STT_BENCHMARK.md): how local STT candidates will be compared (protocol only).

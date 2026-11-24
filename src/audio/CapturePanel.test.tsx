@@ -21,8 +21,12 @@ const idle: CaptureStatus = {
   format: null,
   stats: noStats,
   pipeline: null,
+  outputName: null,
   error: null,
+  recovery: null,
   cleanup: "clean",
+  devicesRevision: 0,
+  deviceMonitor: true,
 };
 
 const pipelineStatus = {
@@ -48,6 +52,7 @@ const info = (over: Partial<SessionInfo> = {}): SessionInfo => ({
   segment: 1,
   pauses: 0,
   resumes: 0,
+  recoveries: 0,
   activeMs: 4200,
   pausedMs: 0,
   totals: {
@@ -73,8 +78,12 @@ const capturing = (
   format: { sampleRate: 48000, channels: 2, sampleFormat: "float32" },
   stats: { framesCaptured: frames, buffers: 3, silentBuffers: 1, discontinuities: 2, level },
   pipeline: { ...pipelineStatus },
+  outputName: "Speakers",
   error: null,
+  recovery: null,
   cleanup: "clean",
+  devicesRevision: 0,
+  deviceMonitor: true,
 });
 
 const paused = (over: Partial<CaptureStatus> = {}): CaptureStatus => ({
@@ -84,11 +93,28 @@ const paused = (over: Partial<CaptureStatus> = {}): CaptureStatus => ({
   format: null,
   stats: noStats,
   pipeline: null,
+  outputName: null,
   error: null,
+  recovery: null,
   cleanup: "clean",
+  devicesRevision: 0,
+  deviceMonitor: true,
   ...over,
 });
 
+
+const recovering = (
+  attempt: number,
+  reason: "deviceLost" | "defaultChanged" = "deviceLost",
+  over: Partial<CaptureStatus> = {},
+): CaptureStatus => ({
+  ...paused(),
+  state: "recovering",
+  session: info({ pausedMs: 0 }),
+  error: { code: "endpointUnavailable", detail: "x" },
+  recovery: { attempt, maxAttempts: 3, reason },
+  ...over,
+});
 type Command =
   | "start_capture"
   | "pause_capture"
@@ -197,6 +223,22 @@ describe("CapturePanel", () => {
     expect(enabled("Pause capture")).toBe(true);
     expect(enabled("Resume capture")).toBe(false);
     expect(enabled("Stop capture")).toBe(true);
+  });
+
+  it("names the output in use, or shows a neutral label when Windows gave no name (never an ID)", async () => {
+    backend({ start_capture: () => capturing(0, null), capture_status: () => capturing(10) });
+    await mount();
+    await userEvent.click(button("Start capture"));
+    expect(await screen.findByText("Capturing from: Speakers")).toBeTruthy();
+    cleanup();
+    vi.mocked(invoke).mockReset();
+    backend({
+      start_capture: () => ({ ...capturing(0, null), outputName: null }),
+      capture_status: () => ({ ...capturing(10), outputName: null }),
+    });
+    await mount({ locale: "es" });
+    await userEvent.click(button("Iniciar captura"));
+    expect(await screen.findByText(/su nombre no está disponible/)).toBeTruthy();
   });
 
   it("shows live counters and the level from polled status", async () => {
@@ -415,7 +457,7 @@ describe("CapturePanel", () => {
       expect(await screen.findByText("Waiting for the audio device to be released…")).toBeTruthy();
       expect(screen.queryByText(/Capture paused/)).toBeNull();
       expect(screen.getByText(/Capture needs attention/)).toBeTruthy();
-      expect(enabled("Resume capture")).toBe(false);
+      expect(enabled("Retry capture")).toBe(false);
       expect(enabled("Start capture")).toBe(false);
       expect(enabled("Stop capture")).toBe(true);
     });
@@ -512,11 +554,12 @@ describe("CapturePanel", () => {
       await mount();
       await userEvent.click(button("Start capture"));
       expect((await screen.findByRole("alert", {}, { timeout: 3000 })).textContent).toBe(
-        "Capture stopped unexpectedly. Resume to try again, or stop the session.",
+        "Capture stopped unexpectedly. Retry, or stop the session.",
       );
       expect(screen.getByText(/Capture needs attention/)).toBeTruthy();
       expect(screen.queryByText("Capturing the audio output")).toBeNull();
-      expect(enabled("Resume capture")).toBe(true);
+      expect(enabled("Retry capture")).toBe(true);
+      expect(screen.queryByRole("button", { name: "Resume capture" })).toBeNull();
       expect(enabled("Stop capture")).toBe(true);
       expect(enabled("Pause capture")).toBe(false);
     });
@@ -669,6 +712,173 @@ describe("CapturePanel", () => {
       await mount({ settled: false });
       await new Promise((r) => setTimeout(r, 1800));
       expect(maxInFlight).toBe(1);
+    });
+  });
+
+  describe("device recovery", () => {
+    it("shows an automatic recovery as recovering, never as capturing or paused, with Stop and Pause available", async () => {
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => recovering(2),
+      });
+      await mount();
+      await userEvent.click(button("Start capture"));
+      expect(await screen.findByText("Recovering the audio device…")).toBeTruthy();
+      expect(screen.getByText("Recovery attempt 2 of 3")).toBeTruthy();
+      expect(screen.getByText("Reason: the output device became unavailable.")).toBeTruthy();
+      expect(screen.getByRole("alert").textContent).toBe("The selected output device is not available.");
+      expect(screen.queryByText("Capturing the audio output")).toBeNull();
+      expect(screen.queryByText(/Capture paused/)).toBeNull();
+      expect(enabled("Start capture")).toBe(false);
+      expect(enabled("Resume capture")).toBe(false);
+      expect(enabled("Pause capture")).toBe(true);
+      expect(enabled("Stop capture")).toBe(true);
+    });
+
+    it("explains why recovery started, including a followed default change", async () => {
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => recovering(0, "defaultChanged", { error: null }),
+      });
+      await mount();
+      await userEvent.click(button("Start capture"));
+      expect(await screen.findByText("Preparing the first recovery attempt…")).toBeTruthy();
+      expect(screen.getByText("Reason: the Windows default output changed; following it.")).toBeTruthy();
+    });
+
+    it("announces a recovered capture and names the new output without exposing any ID", async () => {
+      let phase: "recovering" | "recovered" = "recovering";
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () =>
+          phase === "recovering"
+            ? recovering(1)
+            : { ...capturing(5, 0.3, { segment: 2, recoveries: 1 }), outputName: "Headset" },
+      });
+      await mount();
+      await userEvent.click(button("Start capture"));
+      await screen.findByText("Recovering the audio device…");
+      phase = "recovered";
+      expect(await screen.findByText("Capturing the audio output", {}, { timeout: 3000 })).toBeTruthy();
+      expect(screen.getByText("Capture recovered. Audio before the interruption is not included.")).toBeTruthy();
+      expect(screen.getByText("Capturing from: Headset")).toBeTruthy();
+      expect(screen.getByText("Automatic recoveries: 1")).toBeTruthy();
+      expect(screen.getByText("Session 1, segment 2")).toBeTruthy();
+      expect(enabled("Pause capture")).toBe(true);
+    });
+
+    it("offers a manual retry when automatic attempts are exhausted, and Stop stays available", async () => {
+      let exhausted = true;
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () =>
+          exhausted
+            ? {
+                ...paused(),
+                state: "error" as const,
+                error: { code: "endpointUnavailable" as const, detail: "x" },
+              }
+            : capturing(1, null, { segment: 6, resumes: 1 }),
+        resume_capture: () => {
+          exhausted = false;
+          return capturing(0, null, { segment: 6, resumes: 1 });
+        },
+      });
+      await mount();
+      await userEvent.click(button("Start capture"));
+      expect(await screen.findByText(/Capture needs attention\. Retry/)).toBeTruthy();
+      expect(screen.getByRole("alert").textContent).toBe("The selected output device is not available.");
+      expect(enabled("Retry capture")).toBe(true);
+      expect(enabled("Stop capture")).toBe(true);
+      expect(enabled("Start capture")).toBe(false);
+      await userEvent.click(button("Retry capture"));
+      expect(await screen.findByText("Capturing the audio output")).toBeTruthy();
+      expect(calls("resume_capture")).toHaveLength(1);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("keeps Stop usable during recovery and returns to idle", async () => {
+      let stopped = false;
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => (stopped ? idle : recovering(1)),
+        stop_capture: () => {
+          stopped = true;
+          return idle;
+        },
+      });
+      await mount();
+      await userEvent.click(button("Start capture"));
+      await screen.findByText("Recovering the audio device…");
+      await userEvent.click(button("Stop capture"));
+      await waitFor(() => expect(screen.getByText("Not capturing")).toBeTruthy());
+      expect(screen.queryByText("Recovering the audio device…")).toBeNull();
+      expect(enabled("Start capture")).toBe(true);
+      expect(calls("stop_capture")).toHaveLength(1);
+    });
+
+    it("pausing during recovery shows paused only after the native controller confirms it", async () => {
+      const gate = deferred<CaptureStatus>();
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => recovering(1),
+        pause_capture: () => gate.promise,
+      });
+      await mount();
+      await userEvent.click(button("Start capture"));
+      await screen.findByText("Recovering the audio device…");
+      await userEvent.click(button("Pause capture"));
+      expect(screen.getByText("Pausing: releasing the audio device…")).toBeTruthy();
+      expect(screen.queryByText(/Capture paused/)).toBeNull();
+      gate.resolve({ ...paused(), revision: 500 });
+      expect(await screen.findByText("Capture paused. Vozvi is not collecting audio.")).toBeTruthy();
+      expect(screen.queryByText("Recovering the audio device…")).toBeNull();
+      expect(enabled("Resume capture")).toBe(true);
+    });
+
+    it("recovery messages are shown in Spanish", async () => {
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => recovering(2, "defaultChanged"),
+      });
+      await mount({ locale: "es" });
+      await userEvent.click(button("Iniciar captura"));
+      expect(await screen.findByText("Recuperando el dispositivo de audio…")).toBeTruthy();
+      expect(screen.getByText("Intento de recuperación 2 de 3")).toBeTruthy();
+      expect(screen.getByText("Motivo: cambió la salida predeterminada de Windows; se sigue el cambio.")).toBeTruthy();
+      expect(enabled("Detener captura")).toBe(true);
+      expect(enabled("Pausar captura")).toBe(true);
+      expect(enabled("Reanudar captura")).toBe(false);
+    });
+
+    it("retry is labelled in Spanish and the exhausted state is localized", async () => {
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => ({
+          ...paused(),
+          state: "error" as const,
+          error: { code: "deviceLost" as const, detail: "x" },
+        }),
+      });
+      await mount({ locale: "es" });
+      await userEvent.click(button("Iniciar captura"));
+      expect(await screen.findByText(/La captura necesita atención\. Reintenta/)).toBeTruthy();
+      expect(screen.getByRole("alert").textContent).toMatch(/Se perdió el dispositivo de salida/);
+      expect(enabled("Reintentar captura")).toBe(true);
+    });
+
+    it("an output device lost or invalid is a localized error", async () => {
+      backend({
+        start_capture: () => {
+          throw { code: "invalidEndpoint", detail: "x" };
+        },
+        capture_status: () => idle,
+      });
+      await mount();
+      await userEvent.click(button("Start capture"));
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "The selected endpoint is not a valid output device. Choose another output.",
+      );
     });
   });
 

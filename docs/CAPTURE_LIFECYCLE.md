@@ -1,6 +1,6 @@
 # Capture session lifecycle (F1-04)
 
-Status: **implemented** in the F1-04 branch: a native capture session with explicit start, pause, resume and stop above the WASAPI Loopback capture ([AUDIO_DEVICES.md](AUDIO_DEVICES.md)) and the audio pipeline ([AUDIO_PIPELINE.md](AUDIO_PIPELINE.md)). There is still **no STT**, no persistence and no audio outside native memory. F1-05 (device changes and automatic recovery) and F1-06 (authorized call-audio testing) are **not implemented**; neither F1 nor Gate H1 is complete.
+Status: **implemented** in the F1-04 branch: a native capture session with explicit start, pause, resume and stop above the WASAPI Loopback capture ([AUDIO_DEVICES.md](AUDIO_DEVICES.md)) and the audio pipeline ([AUDIO_PIPELINE.md](AUDIO_PIPELINE.md)). There is still **no STT**, no persistence and no audio outside native memory. Device-change recovery (F1-05) is described in [DEVICE_RECOVERY.md](DEVICE_RECOVERY.md); F1-06 (authorized call-audio testing) is **not implemented**; neither F1 nor Gate H1 is complete.
 
 ## Roadmap
 
@@ -9,8 +9,8 @@ Status: **implemented** in the F1-04 branch: a native capture session with expli
 | F1-01 Device discovery and selection | Complete |
 | F1-02 Basic WASAPI Loopback | Complete |
 | F1-03 Native audio pipeline | Complete after merge |
-| F1-04 Session lifecycle | Implemented in this branch |
-| F1-05 Device changes and automatic recovery | Not implemented |
+| F1-04 Session lifecycle | Complete after merge |
+| F1-05 Device changes and automatic recovery | Implemented in the F1-05 branch |
 | F1-06 Authorized real call-audio testing | Not implemented |
 
 ## Concepts
@@ -22,7 +22,7 @@ Status: **implemented** in the F1-04 branch: a native capture session with expli
 
 ## State machine
 
-States: `idle`, `starting`, `capturing`, `pausing`, `paused`, `resuming`, `stopping`, `error`.
+States: `idle`, `starting`, `capturing`, `pausing`, `paused`, `resuming`, `stopping`, `recovering` (F1-05: automatic, bounded recovery of a lost or moved output; `pause` and `stop` cancel it), `error`.
 
 ```text
 idle --start--> starting --ok--> capturing --pause--> pausing --released--> paused
@@ -103,7 +103,7 @@ Works from every state, including `starting`, `pausing` and `resuming`. It super
 | `stop_capture` | none | `SessionStatus` |
 | `capture_status` | none | `SessionStatus` |
 
-`SessionStatus` = `{ revision, state, session, format, stats, pipeline, error, cleanup }`.
+`SessionStatus` = `{ revision, state, session, format, stats, pipeline, outputName, error, recovery, cleanup, devicesRevision, deviceMonitor }` (the last four fields and `session.recoveries` were added by F1-05, see [DEVICE_RECOVERY.md](DEVICE_RECOVERY.md)).
 
 - `revision`: strictly increases with every status the controller builds, in the order they were built under its lock. The frontend applies a status only if its revision is newer than the last applied one, so replies that arrive out of order (poll or command results) can never roll the displayed state back.
 
@@ -112,7 +112,7 @@ Works from every state, including `starting`, `pausing` and `resuming`. It super
 - `format`, `stats` and `pipeline` describe the **current segment only** and are empty while no segment runs. `stats.level` is the peak since the previous read.
 - `error`: the last recoverable error, kept until the next successful operation.
 - `cleanup`: `clean`, `workerPending` or `consumerPending`.
-- Error codes: `alreadyRunning`, `noDefaultDevice`, `endpointUnavailable`, `startFailed`, `captureFailed`, `unsupportedFormat`, `shutdownIncomplete`, `invalidState`, `invalidEndpoint`, `unsupportedPlatform`.
+- Error codes: `alreadyRunning`, `noDefaultDevice`, `endpointUnavailable`, `startFailed`, `captureFailed`, `unsupportedFormat`, `shutdownIncomplete`, `invalidState`, `invalidEndpoint`, `deviceLost`, `unsupportedPlatform`.
 
 No audio samples, transcripts, CVs, credentials or **device IDs** cross IPC; the selection is kept privately in the native session.
 
@@ -146,7 +146,7 @@ Manual, real Windows hardware (release build, local DevTools protocol on 127.0.0
 
 - Tested on one machine and one endpoint format (48000 Hz, 2 channels, float32). Other formats are covered only by unit tests.
 - No sustained (for example 90-minute) run, no end-to-end latency measurement, no real STT consumer.
-- Pause and resume of a device that was removed or changed while paused is only exercised with fakes and the error paths; automatic recovery is F1-05.
+- Pause and resume of a device that was removed or changed while paused is only exercised with fakes and the error paths; automatic recovery while capturing is F1-05 (see [DEVICE_RECOVERY.md](DEVICE_RECOVERY.md)).
 - `activeMs` and `pausedMs` are approximate.
 - A driver call that never returns cannot be interrupted (see above).
 - The WebView2 runtime process keeps its own outbound HTTPS connections to Microsoft hosts, which exist before any capture; the Tauri `csp: null` configuration does not restrict the page. Both are outside this feature and the CSP issue in [SECURITY.md](SECURITY.md) remains **release-blocking**.

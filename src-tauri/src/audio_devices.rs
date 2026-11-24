@@ -255,7 +255,7 @@ pub(crate) mod native {
         }
     }
 
-    fn endpoint_id(device: &IMMDevice) -> windows::core::Result<String> {
+    pub(crate) fn endpoint_id(device: &IMMDevice) -> windows::core::Result<String> {
         // SAFETY: GetId returns a CoTaskMem-allocated string that we free below.
         unsafe {
             let raw = device.GetId()?;
@@ -265,7 +265,7 @@ pub(crate) mod native {
         }
     }
 
-    fn friendly_name(device: &IMMDevice) -> windows::core::Result<String> {
+    pub(crate) fn friendly_name(device: &IMMDevice) -> windows::core::Result<String> {
         // SAFETY: read-only property store access on a valid device.
         unsafe {
             let store = device.OpenPropertyStore(STGM_READ)?;
@@ -350,11 +350,12 @@ pub(crate) mod native {
             for index in 0..count {
                 let device = unsafe { collection.Item(index)? };
                 let id = endpoint_id(&device)?;
-                // A device whose name cannot be read is still listed, by ID.
+                // A device whose name cannot be read is still listed, with an empty name: the
+                // UI shows a neutral localized label, never the raw endpoint ID.
                 let name = friendly_name(&device)
                     .ok()
                     .filter(|n| !n.trim().is_empty())
-                    .unwrap_or_else(|| id.clone());
+                    .unwrap_or_default();
                 raw.push(RawEndpoint { id, name });
             }
             let console = default_id(&enumerator, eConsole);

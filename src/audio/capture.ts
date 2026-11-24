@@ -13,6 +13,7 @@ export type CaptureState =
   | "paused"
   | "resuming"
   | "stopping"
+  | "recovering"
   | "error";
 
 export type CaptureErrorCode =
@@ -25,6 +26,7 @@ export type CaptureErrorCode =
   | "shutdownIncomplete"
   | "invalidState"
   | "invalidEndpoint"
+  | "deviceLost"
   | "unsupportedPlatform";
 
 export type StreamFormat = {
@@ -84,9 +86,21 @@ export type SessionInfo = {
   segment: number;
   pauses: number;
   resumes: number;
+  /** Successful automatic recoveries. */
+  recoveries: number;
   activeMs: number;
   pausedMs: number;
   totals: SessionTotals;
+};
+
+export type RecoveryReason = "deviceLost" | "defaultChanged";
+
+/** Progress of the running automatic recovery. */
+export type RecoveryStatus = {
+  /** The attempt that is running or ran last (0 while the first is pending). */
+  attempt: number;
+  maxAttempts: number;
+  reason: RecoveryReason;
 };
 
 /** Whether native resources are verified released. */
@@ -104,9 +118,17 @@ export type CaptureStatus = {
   format: StreamFormat | null;
   stats: CaptureStats;
   pipeline: PipelineStatus | null;
+  /** Friendly name of the output the running segment opened (never its ID). */
+  outputName: string | null;
   /** Last recoverable error, kept until the next successful operation. */
   error: CaptureError | null;
+  /** Present while the state is "recovering". */
+  recovery: RecoveryStatus | null;
   cleanup: CleanupState;
+  /** Increases whenever Windows reports an output-device change. */
+  devicesRevision: number;
+  /** Whether the native endpoint-notification callback is registered. */
+  deviceMonitor: boolean;
 };
 
 export const startCapture = (selection: DeviceSelection) =>
@@ -130,6 +152,7 @@ const KNOWN_CODES: CaptureErrorCode[] = [
   "shutdownIncomplete",
   "invalidState",
   "invalidEndpoint",
+  "deviceLost",
   "unsupportedPlatform",
 ];
 

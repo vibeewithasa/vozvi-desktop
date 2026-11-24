@@ -11,6 +11,7 @@ import {
   type CaptureErrorCode,
   type CaptureState,
   type CaptureStatus,
+  type RecoveryReason,
 } from "./capture";
 import type { DeviceSelection } from "./outputDevices";
 
@@ -28,6 +29,7 @@ const ERROR_TEXT: Record<CaptureErrorCode, MessageKey> = {
   shutdownIncomplete: "captureErrorShutdown",
   invalidState: "captureErrorInvalid",
   invalidEndpoint: "captureErrorInvalidEndpoint",
+  deviceLost: "captureErrorDeviceLost",
   unsupportedPlatform: "captureErrorUnsupported",
 };
 
@@ -40,7 +42,13 @@ const STATE_TEXT: Record<CaptureState, MessageKey> = {
   paused: "captureStatePaused",
   resuming: "captureStateResuming",
   stopping: "captureStateStopping",
+  recovering: "captureStateRecovering",
   error: "captureStateError",
+};
+
+const RECOVERY_REASON_TEXT: Record<RecoveryReason, MessageKey> = {
+  deviceLost: "captureRecoveryDeviceLost",
+  defaultChanged: "captureRecoveryDefaultChanged",
 };
 
 /** Text while a request is in flight and the native state has not changed yet. */
@@ -100,6 +108,16 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
 
   const native: CaptureState = status?.state ?? "idle";
   const active = native !== "idle";
+
+  // "Capture recovered": shown when the automatic recoveries counter goes up, until the next
+  // user action. The counter itself comes from the native session.
+  const recoveries = status?.session?.recoveries ?? 0;
+  const seenRecoveries = useRef(0);
+  const [recoveredNote, setRecoveredNote] = useState(false);
+  useEffect(() => {
+    if (recoveries > seenRecoveries.current) setRecoveredNote(true);
+    seenRecoveries.current = recoveries;
+  }, [recoveries]);
   const reconciling = active || unknown;
 
   useEffect(() => {
@@ -137,6 +155,7 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
     const mine = ++seq.current;
     setPending(action);
     setError(null);
+    setRecoveredNote(false);
     try {
       const next =
         action === "start"
@@ -167,7 +186,7 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
     native === "error" && status?.cleanup === "clean" && status.error?.code !== "shutdownIncomplete";
   // Start needs a confirmed idle: a failed or missing status never counts as idle.
   const canStart = !busy && !unknown && native === "idle";
-  const canPause = !busy && !unknown && native === "capturing";
+  const canPause = !busy && !unknown && (native === "capturing" || native === "recovering");
   const canResume = !busy && !unknown && (native === "paused" || recoverable);
   // Stop is always available once anything is happening, even while another request is
   // pending: the native controller lets it supersede that request.
@@ -198,6 +217,27 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
       {status && status.cleanup !== "clean" && <p>{t("captureCleanupPending")}</p>}
       {alertCode && <p role="alert">{t(ERROR_TEXT[alertCode])}</p>}
       {native === "paused" && status?.error && <p>{t("captureResumeFailed")}</p>}
+      {native === "recovering" && status?.recovery && (
+        <>
+          <p>
+            {status.recovery.attempt > 0
+              ? t("captureRecoveryAttempt", {
+                  attempt: status.recovery.attempt,
+                  max: status.recovery.maxAttempts,
+                })
+              : t("captureRecoveryPending")}
+          </p>
+          <p>{t(RECOVERY_REASON_TEXT[status.recovery.reason])}</p>
+        </>
+      )}
+      {native === "capturing" && recoveredNote && <p role="status">{t("captureRecovered")}</p>}
+      {native === "capturing" && (
+        <p>
+          {status?.outputName
+            ? t("captureOutputName", { name: status.outputName })
+            : t("captureOutputUnnamed")}
+        </p>
+      )}
 
       <div className="capture-actions">
         <button type="button" onClick={() => void run("start")} disabled={!canStart}>
@@ -207,7 +247,7 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
           {t("capturePause")}
         </button>
         <button type="button" onClick={() => void run("resume")} disabled={!canResume}>
-          {t("captureResume")}
+          {t(native === "error" ? "captureRetry" : "captureResume")}
         </button>
         <button type="button" onClick={() => void run("stop")} disabled={!canStop}>
           {t("captureStop")}
@@ -218,6 +258,9 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
         <ul className="capture-stats">
           <li>{t("sessionInfo", { session: session.id, segment: session.segment })}</li>
           <li>{t("sessionCounts", { pauses: session.pauses, resumes: session.resumes })}</li>
+          {session.recoveries > 0 && (
+            <li>{t("sessionRecoveries", { count: session.recoveries })}</li>
+          )}
           <li>
             {t("sessionDuration", {
               active: seconds(session.activeMs),

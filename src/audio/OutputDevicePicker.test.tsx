@@ -5,6 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
+// The native layer emits "devices-changed"; the tests fire the registered handlers directly.
+const deviceChangedHandlers: Array<() => void> = [];
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn((_name: string, handler: () => void) => {
+    deviceChangedHandlers.push(handler);
+    return Promise.resolve(() => {
+      const i = deviceChangedHandlers.indexOf(handler);
+      if (i >= 0) deviceChangedHandlers.splice(i, 1);
+    });
+  }),
+}));
+
 import { invoke } from "@tauri-apps/api/core";
 import { LocaleProvider } from "../i18n";
 import { LOCALE_STORAGE_KEY } from "../i18n/storage";
@@ -113,7 +125,7 @@ describe("OutputDevicePicker", () => {
     await waitFor(() => expect(calls("list_output_devices")).toBe(2));
   });
 
-  it("reverts to the system default when the selected device disappears", async () => {
+  it("keeps a vanished explicit device selected and shows it as unavailable, never switching to the default", async () => {
     let call = 0;
     backend({
       list: () =>
@@ -122,18 +134,73 @@ describe("OutputDevicePicker", () => {
             ? list()
             : list({ devices: [{ id: "spk", name: "Speakers", isDefault: true }] }),
         ),
-      validate: () => Promise.resolve("endpointUnavailable"),
     });
     mount();
     await userEvent.click(await radio("Headset"));
     await userEvent.click(screen.getByRole("button", { name: "Refresh devices" }));
-    expect(
-      await screen.findByText("The selected device is no longer available. Using the system default."),
-    ).toBeTruthy();
-    expect(((await radio(/System default/)) as HTMLInputElement).checked).toBe(true);
-    expect(screen.queryByRole("radio", { name: "Headset" })).toBeNull();
+    expect(await screen.findByText(/The selected output device is not available/)).toBeTruthy();
+    const gone = (await radio("Headset (unavailable)")) as HTMLInputElement;
+    expect(gone.checked).toBe(true);
+    expect(gone.disabled).toBe(true);
+    expect(((await radio(/System default/)) as HTMLInputElement).checked).toBe(false);
+    // It leaves this state only when the user chooses another output.
+    await userEvent.click(await radio(/System default/));
+    await waitFor(() => expect(screen.queryByRole("radio", { name: "Headset (unavailable)" })).toBeNull());
+    expect(screen.queryByText(/The selected output device is not available/)).toBeNull();
   });
 
+  it("refreshes by itself when Windows reports a device change, keeping the selection", async () => {
+    let devices = list();
+    backend({ list: () => Promise.resolve(devices) });
+    mount();
+    await userEvent.click(await radio("Headset"));
+    expect(screen.queryByRole("radio", { name: "Dock" })).toBeNull();
+    devices = list({
+      devices: [...list().devices, { id: "dock", name: "Dock", isDefault: false }],
+    });
+    expect(deviceChangedHandlers).toHaveLength(1);
+    deviceChangedHandlers[0]();
+    expect(await radio("Dock")).toBeTruthy();
+    expect(((await radio("Headset")) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByText("Loading audio devices…")).toBeNull(); // refreshed in place
+  });
+
+  it("an explicit device that comes back is selectable and no longer unavailable", async () => {
+    let present = true;
+    backend({
+      list: () =>
+        Promise.resolve(
+          present ? list() : list({ devices: [{ id: "spk", name: "Speakers", isDefault: true }] }),
+        ),
+    });
+    mount();
+    await userEvent.click(await radio("Headset"));
+    present = false;
+    deviceChangedHandlers[0]();
+    expect(await radio("Headset (unavailable)")).toBeTruthy();
+    present = true;
+    deviceChangedHandlers[0]();
+    const back = (await radio("Headset")) as HTMLInputElement;
+    expect(back.checked).toBe(true);
+    expect(back.disabled).toBe(false);
+    expect(screen.queryByText(/not available/)).toBeNull();
+  });
+
+  it("names the unavailable device in Spanish", async () => {
+    let present = true;
+    backend({
+      list: () =>
+        Promise.resolve(
+          present ? list() : list({ devices: [{ id: "spk", name: "Speakers", isDefault: true }] }),
+        ),
+    });
+    mount("es");
+    await userEvent.click(await radio("Headset"));
+    present = false;
+    deviceChangedHandlers[0]();
+    expect(await radio("Headset (no disponible)")).toBeTruthy();
+    expect(await screen.findByText(/El dispositivo de salida seleccionado no está disponible/)).toBeTruthy();
+  });
   it("shows an empty state when there are no active devices", async () => {
     backend({
       list: () => Promise.resolve(list({ devices: [], defaultId: null, communicationsId: null })),
@@ -209,5 +276,136 @@ describe("OutputDevicePicker", () => {
     expect(screen.getByText(/No se está capturando audio/)).toBeTruthy();
     expect(screen.getByText(/Las aplicaciones de reuniones no siempre usan/)).toBeTruthy();
     expect(await radio(/Predeterminado de comunicaciones de Windows/)).toBeTruthy();
+  });
+
+  describe("refresh ordering", () => {
+    type Deferred = {
+      resolve: (l: OutputDeviceList) => void;
+      reject: (e: Error) => void;
+    };
+    /** Every list_output_devices call becomes a promise the test settles by hand. */
+    function controlled() {
+      const pending: Deferred[] = [];
+      let running = 0;
+      let maxRunning = 0;
+      backend({
+        list: () => {
+          running++;
+          maxRunning = Math.max(maxRunning, running);
+          return new Promise<OutputDeviceList>((resolve, reject) =>
+            pending.push({
+              resolve: (l) => {
+                running--;
+                resolve(l);
+              },
+              reject: (e) => {
+                running--;
+                reject(e);
+              },
+            }),
+          );
+        },
+      });
+      return { pending, maxRunning: () => maxRunning };
+    }
+    const withDock = () =>
+      list({ devices: [...list().devices, { id: "dock", name: "Dock", isDefault: false }] });
+
+    it("coalesces overlapping initial, manual and automatic refreshes into one trailing request", async () => {
+      const c = controlled();
+      mount();
+      await waitFor(() => expect(c.pending).toHaveLength(1)); // initial load in flight
+      await waitFor(() => expect(deviceChangedHandlers).toHaveLength(1));
+      await userEvent.click(screen.getByRole("button", { name: "Refresh devices" }));
+      for (let i = 0; i < 5; i++) deviceChangedHandlers[0]();
+      expect(c.pending).toHaveLength(1); // nothing else started while one is in flight
+      // The old answer arrives first and is shown; the trailing request has the newest data.
+      c.pending[0].resolve(list());
+      await radio("Headset");
+      await waitFor(() => expect(c.pending).toHaveLength(2));
+      expect(screen.queryByRole("radio", { name: "Dock" })).toBeNull();
+      c.pending[1].resolve(withDock());
+      expect(await radio("Dock")).toBeTruthy();
+      expect(calls("list_output_devices")).toBe(2); // 1 initial + 1 coalesced trailing
+      expect(c.maxRunning()).toBe(1);
+    });
+
+    it("ignores the failure of a superseded request", async () => {
+      const c = controlled();
+      mount();
+      await waitFor(() => expect(c.pending).toHaveLength(1));
+      await waitFor(() => expect(deviceChangedHandlers).toHaveLength(1));
+      deviceChangedHandlers[0](); // a newer request is now queued
+      c.pending[0].reject(new Error("stale"));
+      await waitFor(() => expect(c.pending).toHaveLength(2));
+      expect(screen.queryByRole("alert")).toBeNull();
+      c.pending[1].resolve(list());
+      expect(await radio("Headset")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("keeps the last list when an automatic refresh fails, but reports a failed manual refresh", async () => {
+      const c = controlled();
+      mount();
+      await waitFor(() => expect(c.pending).toHaveLength(1));
+      c.pending[0].resolve(list());
+      await radio("Headset");
+      deviceChangedHandlers[0]();
+      await waitFor(() => expect(c.pending).toHaveLength(2));
+      c.pending[1].reject(new Error("automatic"));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(await radio("Headset")).toBeTruthy(); // the last known list stays
+      await userEvent.click(screen.getByRole("button", { name: "Refresh devices" }));
+      await waitFor(() => expect(c.pending).toHaveLength(3));
+      c.pending[2].reject(new Error("manual"));
+      expect(await screen.findByRole("alert")).toBeTruthy();
+    });
+
+    it("keeps an explicit selection and its unavailable state accurate across overlapping refreshes", async () => {
+      const c = controlled();
+      mount();
+      await waitFor(() => expect(c.pending).toHaveLength(1));
+      c.pending[0].resolve(list());
+      await userEvent.click(await radio("Headset"));
+      // Event: the headset is gone. A manual refresh is queued behind it and finds it again.
+      deviceChangedHandlers[0]();
+      await userEvent.click(screen.getByRole("button", { name: "Refresh devices" }));
+      await waitFor(() => expect(c.pending).toHaveLength(2));
+      c.pending[1].resolve(list({ devices: [{ id: "spk", name: "Speakers", isDefault: true }] }));
+      await waitFor(() => expect(c.pending).toHaveLength(3));
+      c.pending[2].resolve(list());
+      const headset = (await radio("Headset")) as HTMLInputElement;
+      expect(headset.checked).toBe(true);
+      expect(screen.queryByText(/not available/)).toBeNull();
+      expect(((await radio(/System default/)) as HTMLInputElement).checked).toBe(false);
+    });
+
+    it("never shows the raw endpoint ID for a device without a name", async () => {
+      backend({
+        list: () =>
+          Promise.resolve(
+            list({
+              devices: [
+                { id: "raw-endpoint-secret-id", name: "", isDefault: false },
+                { id: "spk", name: "Speakers", isDefault: true },
+              ],
+            }),
+          ),
+      });
+      mount();
+      expect(await radio("Unnamed output device")).toBeTruthy();
+      expect(screen.queryByText(/secret-id/)).toBeNull();
+    });
+
+    it("refreshes by event while the choice is locked during a capture, without unlocking it", async () => {
+      let devices = list();
+      backend({ list: () => Promise.resolve(devices) });
+      mount("en", true);
+      await radio("Headset");
+      devices = withDock();
+      deviceChangedHandlers[0]();
+      const dock = (await radio("Dock")) as HTMLInputElement;
+      expect(dock.matches(":disabled")).toBe(true);
+    });
   });
 });
