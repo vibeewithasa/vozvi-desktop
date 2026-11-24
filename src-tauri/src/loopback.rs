@@ -1,26 +1,32 @@
 //! WASAPI Loopback acquisition (F1-02) feeding the audio pipeline (F1-03).
 //!
-//! A capture is a diagnostic: an explicit `start` opens a loopback stream on one `eRender`
-//! endpoint in shared mode; each packet goes through the native pipeline (decode, downmix,
-//! resample to 16 kHz mono, 20 ms chunks, bounded queue, diagnostic consumer) and is
-//! discarded. Only counters leave the native layer.
+//! This module is the **segment engine**: it owns at most one native capture worker (one
+//! *capture segment*) and everything that segment creates. A segment opens a loopback stream
+//! on one `eRender` endpoint in shared mode; each packet goes through the native pipeline
+//! (decode, downmix, resample to 16 kHz mono, 20 ms chunks, bounded queue, diagnostic
+//! consumer) and is discarded. Only counters leave the native layer.
+//!
+//! The logical capture session (start, pause, resume, stop across several segments) lives in
+//! `crate::session`, which drives this engine; this module knows nothing about pausing.
 //!
 //! Privacy contract: audio is never stored, logged, uploaded or sent through IPC, no
-//! microphone endpoint is ever opened, and capture only runs between an explicit `start`
-//! and `stop`.
+//! microphone endpoint is ever opened, and capture only runs between an explicit start
+//! and stop.
 //!
-//! Deferred on purpose: the full session lifecycle with pause/resume (F1-04) and device
-//! change recovery (F1-05).
+//! Ownership chain: controller -> worker thread -> consumer thread. Each thread is joined by
+//! its owner and never detached or terminated; the only exception is `Drop` of a controller
+//! whose worker is still stuck, which records the abandonment explicitly (see `Drop`).
+//! Device change recovery is deferred to F1-05.
 
 use crate::audio_devices::DeviceSelection;
-use crate::pipeline::consumer::{ConsumerRunner, DiscardConsumer, DiscardStats};
+use crate::pipeline::consumer::{ChunkConsumer, ConsumerRunner, DiscardConsumer, DiscardStats};
 use crate::pipeline::format::SourceFormat;
 use crate::pipeline::queue::ChunkQueue;
 use crate::pipeline::{
     FLAG_DISCONTINUITY, FLAG_SILENT, Pipeline, PipelineCounters, QUEUE_CAPACITY_CHUNKS,
 };
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -117,6 +123,8 @@ pub enum ErrorCode {
     UnsupportedFormat,
     /// A previous worker has not released the device yet; a new capture cannot start.
     ShutdownIncomplete,
+    /// The requested lifecycle operation is not allowed in the current session state.
+    InvalidState,
     /// Only constructed on non-Windows builds, but part of the frontend contract.
     #[cfg_attr(windows, allow(dead_code))]
     UnsupportedPlatform,
@@ -163,7 +171,53 @@ pub struct PipelineStatus {
     pub consumer_active: bool,
 }
 
-/// Everything the frontend may see about a capture.
+/// What a segment still holds that has not been verified as released.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Cleanup {
+    /// Nothing is pending: no worker, no consumer and no device handle remain.
+    #[default]
+    Clean,
+    /// The capture worker has not ended (for example it is inside a driver call).
+    WorkerPending,
+    /// The device is released but the audio consumer has not returned yet.
+    ConsumerPending,
+}
+
+/// Non-sensitive counters of one capture segment (or the sum of several). No audio.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentTotals {
+    /// Source frames acquired from the device.
+    pub source_frames: u64,
+    /// Chunks produced by the pipeline.
+    pub chunks_produced: u64,
+    /// Chunks the consumer received.
+    pub chunks_consumed: u64,
+    /// Chunks dropped because the consumer fell behind.
+    pub chunks_dropped: u64,
+    /// Chunks still queued when the segment ended; discarded, never processed afterwards.
+    /// Always 0 while the segment is running.
+    pub chunks_discarded: u64,
+    /// Source-reported discontinuities.
+    pub discontinuities: u64,
+    /// Consumed chunks announced as following dropped audio.
+    pub loss_markers: u64,
+}
+
+impl SegmentTotals {
+    pub fn add(&mut self, o: &SegmentTotals) {
+        self.source_frames = self.source_frames.saturating_add(o.source_frames);
+        self.chunks_produced = self.chunks_produced.saturating_add(o.chunks_produced);
+        self.chunks_consumed = self.chunks_consumed.saturating_add(o.chunks_consumed);
+        self.chunks_dropped = self.chunks_dropped.saturating_add(o.chunks_dropped);
+        self.chunks_discarded = self.chunks_discarded.saturating_add(o.chunks_discarded);
+        self.discontinuities = self.discontinuities.saturating_add(o.discontinuities);
+        self.loss_markers = self.loss_markers.saturating_add(o.loss_markers);
+    }
+}
+
+/// Everything the engine reports about its current segment.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureStatus {
@@ -172,6 +226,20 @@ pub struct CaptureStatus {
     pub stats: CaptureStats,
     pub pipeline: Option<PipelineStatus>,
     pub error: Option<CaptureError>,
+    pub cleanup: Cleanup,
+}
+
+/// Identity of the segment to start. The engine never reuses or invents these.
+#[derive(Clone, Debug)]
+pub struct SegmentSpec {
+    /// Logical session this segment belongs to.
+    pub session: u64,
+    /// 1 for the first capture of a session, plus one for every resume.
+    pub segment: u32,
+    pub selection: DeviceSelection,
+    /// The segment follows an interval in which nothing was captured: its first chunk is
+    /// flagged as a discontinuity.
+    pub after_gap: bool,
 }
 
 /// What the worker thread reports while a source runs.
@@ -192,15 +260,15 @@ pub trait CaptureSource: Send + 'static {
     fn run(&mut self, stop: &AtomicBool, events: &mut dyn SourceEvents)
     -> Result<(), CaptureError>;
 }
-type SourceFactory = dyn Fn(DeviceSelection) -> Box<dyn CaptureSource> + Send + Sync;
+pub(crate) type SourceFactory = dyn Fn(DeviceSelection) -> Box<dyn CaptureSource> + Send + Sync;
 
-/// Data of one capture session. A worker only ever writes to its own `Session`, so a
-/// stale worker can never overwrite the state of a newer session.
-struct Session {
-    data: Mutex<SessionData>,
+/// Data of one capture segment. A worker only ever writes to its own `Segment`, so a stale
+/// worker can never overwrite the state of a newer segment.
+struct Segment {
+    data: Mutex<SegmentData>,
 }
 
-/// Read-only views of a session's pipeline, kept for status reports.
+/// Read-only views of a segment's pipeline, kept for status reports.
 struct PipelineHandles {
     queue: Arc<ChunkQueue>,
     consumer: DiscardStats,
@@ -231,23 +299,51 @@ impl PipelineHandles {
     }
 }
 
-struct SessionData {
+struct SegmentData {
     state: CaptureState,
     format: Option<StreamFormat>,
     error: Option<CaptureError>,
     acc: StatsAccumulator,
     pipeline: Option<PipelineHandles>,
+    /// The device is released but the consumer thread has not returned yet.
+    consumer_pending: bool,
 }
 
-impl Session {
+impl SegmentData {
+    /// Counters of this segment. With `ended` the worker and consumer are gone, so whatever
+    /// was still queued is counted as discarded.
+    fn totals(&self, ended: bool) -> SegmentTotals {
+        let mut t = SegmentTotals {
+            source_frames: self.acc.stats.frames_captured,
+            discontinuities: self.acc.stats.discontinuities,
+            ..SegmentTotals::default()
+        };
+        if let Some(h) = &self.pipeline {
+            let p = h.status();
+            t.chunks_produced = p.chunks_produced;
+            t.chunks_consumed = p.chunks_consumed;
+            t.chunks_dropped = p.chunks_dropped;
+            t.loss_markers = p.loss_markers;
+            if ended {
+                t.chunks_discarded = p
+                    .chunks_produced
+                    .saturating_sub(p.chunks_consumed.saturating_add(p.chunks_dropped));
+            }
+        }
+        t
+    }
+}
+
+impl Segment {
     fn new() -> Arc<Self> {
-        Arc::new(Session {
-            data: Mutex::new(SessionData {
+        Arc::new(Segment {
+            data: Mutex::new(SegmentData {
                 state: CaptureState::Idle,
                 format: None,
                 error: None,
                 acc: StatsAccumulator::default(),
                 pipeline: None,
+                consumer_pending: false,
             }),
         })
     }
@@ -279,8 +375,10 @@ enum Phase {
 
 struct Inner {
     phase: Phase,
-    session: Arc<Session>,
+    segment: Arc<Segment>,
     next_id: u64,
+    /// Totals of segments that were released since the last `take_released`.
+    released: SegmentTotals,
 }
 
 #[derive(Clone, Copy)]
@@ -289,11 +387,26 @@ struct Timeouts {
     start: Duration,
     /// How long a shutdown waits for the worker to finish.
     stop: Duration,
+    /// How long the worker waits for its consumer before reporting it as pending. Shorter
+    /// than `stop`, so the pending state is visible before the shutdown wait ends.
+    consumer: Duration,
 }
 
-/// Owns at most one capture worker. Dropping it stops the worker (bounded wait).
+pub(crate) type ConsumerFactory = dyn Fn() -> (Box<dyn ChunkConsumer>, DiscardStats) + Send + Sync;
+
+/// Workers that were still stuck when their controller was dropped (see `Drop`).
+static ABANDONED_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of workers abandoned by a dropped controller so far (see `Drop`).
+#[cfg(test)]
+pub(crate) fn abandoned_workers() -> usize {
+    ABANDONED_WORKERS.load(Ordering::SeqCst)
+}
+
+/// Owns at most one capture worker (one segment). Dropping it stops the worker (bounded wait).
 pub struct CaptureController {
     factory: Arc<SourceFactory>,
+    consumers: Arc<ConsumerFactory>,
     inner: Mutex<Inner>,
     changed: Condvar,
     timeouts: Timeouts,
@@ -304,22 +417,53 @@ impl CaptureController {
         Self::with_timeouts(factory, Duration::from_secs(10), Duration::from_secs(3))
     }
 
-    fn with_timeouts(factory: Arc<SourceFactory>, start: Duration, stop: Duration) -> Self {
+    pub(crate) fn with_timeouts(
+        factory: Arc<SourceFactory>,
+        start: Duration,
+        stop: Duration,
+    ) -> Self {
         Self {
             factory,
+            consumers: Arc::new(|| {
+                let (consumer, stats) = DiscardConsumer::new();
+                (Box::new(consumer) as Box<dyn ChunkConsumer>, stats)
+            }),
             inner: Mutex::new(Inner {
                 phase: Phase::Idle,
-                session: Session::new(),
+                segment: Segment::new(),
                 next_id: 0,
+                released: SegmentTotals::default(),
             }),
             changed: Condvar::new(),
-            timeouts: Timeouts { start, stop },
+            timeouts: Timeouts {
+                start,
+                stop,
+                consumer: stop / 2,
+            },
         }
     }
 
-    /// Starts a capture from the selection. Fails (without falling back to another
-    /// device) if one is already starting, running or still shutting down.
+    /// Replaces the consumer used by new segments (tests only).
+    #[cfg(test)]
+    pub(crate) fn with_consumers(mut self, consumers: Arc<ConsumerFactory>) -> Self {
+        self.consumers = consumers;
+        self
+    }
+
+    /// Starts the first segment of an anonymous session (tests only).
+    #[cfg(test)]
     pub fn start(&self, selection: DeviceSelection) -> Result<CaptureStatus, CaptureError> {
+        self.start_segment(SegmentSpec {
+            session: 1,
+            segment: 1,
+            selection,
+            after_gap: false,
+        })
+    }
+
+    /// Starts a capture segment. Fails (without falling back to another device) if one is
+    /// already starting, running or still shutting down.
+    pub fn start_segment(&self, spec: SegmentSpec) -> Result<CaptureStatus, CaptureError> {
         let (id, rx) = {
             let mut inner = lock(&self.inner);
             reap_lingering(&mut inner);
@@ -336,18 +480,19 @@ impl CaptureController {
             }
             inner.next_id += 1;
             let id = inner.next_id;
-            let session = Session::new();
-            inner.session = Arc::clone(&session);
+            let segment = Segment::new();
+            inner.segment = Arc::clone(&segment);
             let stop = Arc::new(AtomicBool::new(false));
             let (tx, rx) = sync_channel::<Result<(), CaptureError>>(1);
-            let join = spawn_worker(
-                Arc::clone(&self.factory),
-                id,
-                selection,
-                session,
-                Arc::clone(&stop),
+            let join = spawn_worker(WorkerArgs {
+                factory: Arc::clone(&self.factory),
+                consumers: Arc::clone(&self.consumers),
+                spec,
+                segment,
+                stop: Arc::clone(&stop),
                 tx,
-            )?;
+                consumer_timeout: self.timeouts.consumer,
+            })?;
             inner.phase = Phase::Starting {
                 id,
                 worker: Worker { stop, join },
@@ -431,20 +576,22 @@ impl CaptureController {
     pub fn status(&self) -> CaptureStatus {
         let mut inner = lock(&self.inner);
         reap_lingering(&mut inner);
-        let lingering = matches!(inner.phase, Phase::Lingering(_));
-        let mut data = lock(&inner.session.data);
-        let (state, error) = if lingering {
-            (CaptureState::Error, Some(shutdown_incomplete()))
-        } else {
-            (data.state, data.error.clone())
-        };
-        CaptureStatus {
-            state,
-            format: data.format.clone(),
-            stats: data.acc.read(),
-            pipeline: data.pipeline.as_ref().map(PipelineHandles::status),
-            error,
-        }
+        status_of(&inner)
+    }
+
+    /// Status plus the final totals of every segment released since the previous snapshot,
+    /// read atomically so a segment is never counted both as live and as released. A segment
+    /// is released exactly once, when its worker and consumer are verified to be gone.
+    pub fn snapshot(&self) -> (CaptureStatus, SegmentTotals) {
+        let mut inner = lock(&self.inner);
+        reap_lingering(&mut inner);
+        let status = status_of(&inner);
+        (status, std::mem::take(&mut inner.released))
+    }
+
+    /// Longest time a start or stop can legitimately take, plus a margin.
+    pub fn transition_bound(&self) -> Duration {
+        self.timeouts.start + self.timeouts.stop + Duration::from_secs(1)
     }
 
     /// Takes the starting worker (if `id` is still the current start) and shuts it down.
@@ -468,7 +615,7 @@ impl CaptureController {
     }
 
     /// Signals the worker and waits up to the stop timeout. On success the controller returns
-    /// to idle with a fresh session; otherwise it stays in `Lingering`, still owning the handle.
+    /// to idle with a fresh segment; otherwise it stays in `Lingering`, still owning the handle.
     fn shutdown(&self, worker: Worker) -> bool {
         worker.stop.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + self.timeouts.stop;
@@ -480,7 +627,7 @@ impl CaptureController {
         if finished {
             let _ = worker.join.join();
             inner.phase = Phase::Idle;
-            inner.session = Session::new();
+            retire_segment(&mut inner);
         } else {
             inner.phase = Phase::Lingering(worker);
         }
@@ -491,10 +638,19 @@ impl CaptureController {
 }
 
 impl Drop for CaptureController {
+    /// Stops the worker with the usual bounded wait. A worker that is still stuck in a driver
+    /// call afterwards cannot be joined without risking a hang at exit, and a thread must
+    /// never be terminated, so it is **abandoned explicitly**: the handle is dropped (which
+    /// detaches the thread), the abandonment is counted and the thread keeps its resources
+    /// until the driver call returns or the process exits. That is the one place where this
+    /// module gives up the "joined, never detached" rule, and it is not silent.
     fn drop(&mut self) {
-        // Bounded: a worker stuck in a driver call cannot be joined safely. It is left to the
-        // process exit instead of being terminated unsafely.
         let _ = self.stop();
+        let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Phase::Lingering(worker) = std::mem::replace(&mut inner.phase, Phase::Idle) {
+            ABANDONED_WORKERS.fetch_add(1, Ordering::SeqCst);
+            drop(worker);
+        }
     }
 }
 
@@ -505,13 +661,43 @@ fn shutdown_incomplete() -> CaptureError {
     )
 }
 
+fn status_of(inner: &Inner) -> CaptureStatus {
+    let lingering = matches!(inner.phase, Phase::Lingering(_));
+    let mut data = lock(&inner.segment.data);
+    let (state, error, cleanup) = if lingering {
+        let cleanup = if data.consumer_pending {
+            Cleanup::ConsumerPending
+        } else {
+            Cleanup::WorkerPending
+        };
+        (CaptureState::Error, Some(shutdown_incomplete()), cleanup)
+    } else {
+        (data.state, data.error.clone(), Cleanup::Clean)
+    };
+    CaptureStatus {
+        state,
+        format: data.format.clone(),
+        stats: data.acc.read(),
+        pipeline: data.pipeline.as_ref().map(PipelineHandles::status),
+        error,
+        cleanup,
+    }
+}
+
+/// Replaces the segment data of a released segment, banking its final totals first.
+fn retire_segment(inner: &mut Inner) {
+    let totals = lock(&inner.segment.data).totals(true);
+    inner.released.add(&totals);
+    inner.segment = Segment::new();
+}
+
 /// A lingering worker that has since finished is joined and forgotten.
 fn reap_lingering(inner: &mut Inner) {
     if matches!(&inner.phase, Phase::Lingering(w) if w.join.is_finished())
         && let Phase::Lingering(w) = std::mem::replace(&mut inner.phase, Phase::Idle)
     {
         let _ = w.join.join();
-        inner.session = Session::new();
+        retire_segment(inner);
     }
 }
 
@@ -521,27 +707,34 @@ fn reap_finished_active(inner: &mut Inner) {
         && let Phase::Active(w) = std::mem::replace(&mut inner.phase, Phase::Idle)
     {
         let _ = w.join.join();
-        inner.session = Session::new();
+        retire_segment(inner);
     }
 }
 
-/// Worker-side receiver of source events: owns this session's pipeline and consumer thread.
-struct SessionSink {
-    session: Arc<Session>,
-    session_id: u64,
+/// Worker-side receiver of source events: owns this segment's pipeline and consumer thread.
+struct SegmentSink {
+    segment: Arc<Segment>,
+    spec: SegmentSpec,
+    consumers: Arc<ConsumerFactory>,
     tx: SyncSender<Result<(), CaptureError>>,
     ready_sent: bool,
     pipeline: Option<Pipeline>,
     consumer: Option<ConsumerRunner>,
 }
 
-impl SourceEvents for SessionSink {
+impl SourceEvents for SegmentSink {
     fn prepare(&mut self, format: &SourceFormat) -> Result<(), CaptureError> {
         let queue = Arc::new(ChunkQueue::new(QUEUE_CAPACITY_CHUNKS));
         // Unsupported or inconsistent formats are rejected here, before any audio is read.
-        let pipeline = Pipeline::new(*format, self.session_id, Arc::clone(&queue))
-            .map_err(|e| CaptureError::new(ErrorCode::UnsupportedFormat, e.to_string()))?;
-        let (consumer, stats) = DiscardConsumer::new();
+        let pipeline = Pipeline::for_segment(
+            *format,
+            self.spec.session,
+            self.spec.segment,
+            Arc::clone(&queue),
+            self.spec.after_gap,
+        )
+        .map_err(|e| CaptureError::new(ErrorCode::UnsupportedFormat, e.to_string()))?;
+        let (consumer, stats) = (self.consumers)();
         let runner = ConsumerRunner::spawn(Arc::clone(&queue), consumer).map_err(|e| {
             CaptureError::new(
                 ErrorCode::StartFailed,
@@ -549,7 +742,7 @@ impl SourceEvents for SessionSink {
             )
         })?;
         {
-            let mut d = lock(&self.session.data);
+            let mut d = lock(&self.segment.data);
             d.format = Some(StreamFormat::from(format));
             d.pipeline = Some(PipelineHandles {
                 queue,
@@ -563,7 +756,7 @@ impl SourceEvents for SessionSink {
     }
 
     fn ready(&mut self) {
-        lock(&self.session.data).state = CaptureState::Capturing;
+        lock(&self.segment.data).state = CaptureState::Capturing;
         self.ready_sent = true;
         let _ = self.tx.send(Ok(()));
     }
@@ -575,7 +768,7 @@ impl SourceEvents for SessionSink {
         let before = pipeline.counters().source_frames;
         let peak = pipeline.push_packet(packet.data, packet.frames, packet.flags);
         let counters = pipeline.counters();
-        let mut d = lock(&self.session.data);
+        let mut d = lock(&self.segment.data);
         d.acc.record(
             (counters.source_frames - before) as u32,
             packet.flags & FLAG_SILENT != 0,
@@ -588,50 +781,72 @@ impl SourceEvents for SessionSink {
     }
 }
 
-fn spawn_worker(
+struct WorkerArgs {
     factory: Arc<SourceFactory>,
-    session_id: u64,
-    selection: DeviceSelection,
-    session: Arc<Session>,
+    consumers: Arc<ConsumerFactory>,
+    spec: SegmentSpec,
+    segment: Arc<Segment>,
     stop: Arc<AtomicBool>,
     tx: SyncSender<Result<(), CaptureError>>,
-) -> Result<JoinHandle<()>, CaptureError> {
+    consumer_timeout: Duration,
+}
+
+fn spawn_worker(args: WorkerArgs) -> Result<JoinHandle<()>, CaptureError> {
     std::thread::Builder::new()
         .name("vozvi-loopback".into())
         .spawn(move || {
-            let mut source = factory(selection);
-            let mut sink = SessionSink {
-                session: Arc::clone(&session),
-                session_id,
+            let WorkerArgs {
+                factory,
+                consumers,
+                spec,
+                segment,
+                stop,
+                tx,
+                consumer_timeout,
+            } = args;
+            let mut source = factory(spec.selection.clone());
+            let mut sink = SegmentSink {
+                segment: Arc::clone(&segment),
+                spec,
+                consumers,
                 tx,
                 ready_sent: false,
                 pipeline: None,
                 consumer: None,
             };
             let result = source.run(&stop, &mut sink);
-            // Release the consumer thread and any queued audio before reporting the outcome.
-            let SessionSink {
+            // The source has returned: the stream, the audio client and COM are released.
+            let SegmentSink {
                 tx,
                 ready_sent,
                 consumer,
                 ..
             } = sink;
-            drop(consumer);
-            let mut d = lock(&session.data);
+            // A start failure is reported first, so `start` never waits for consumer cleanup.
+            if !ready_sent {
+                let _ = tx.send(Err(match &result {
+                    Ok(()) => CaptureError::new(
+                        ErrorCode::StartFailed,
+                        "the capture stopped before the stream was ready",
+                    ),
+                    Err(e) => e.clone(),
+                }));
+            }
+            // End the consumer and drop whatever is still queued. A consumer that does not
+            // return in time is reported as pending and still owned: this worker keeps
+            // waiting for it (never detaching it), so the controller sees the worker as not
+            // finished and cannot report the segment as released.
+            if let Some(mut runner) = consumer
+                && !runner.stop_within(consumer_timeout)
+            {
+                lock(&segment.data).consumer_pending = true;
+                while !runner.stop_within(Duration::from_millis(50)) {}
+                lock(&segment.data).consumer_pending = false;
+            }
+            let mut d = lock(&segment.data);
             match result {
-                Ok(()) => {
-                    d.state = CaptureState::Idle;
-                    if !ready_sent {
-                        let _ = tx.send(Err(CaptureError::new(
-                            ErrorCode::StartFailed,
-                            "the capture stopped before the stream was ready",
-                        )));
-                    }
-                }
+                Ok(()) => d.state = CaptureState::Idle,
                 Err(e) => {
-                    if !ready_sent {
-                        let _ = tx.send(Err(e.clone()));
-                    }
                     d.state = CaptureState::Error;
                     d.error = Some(e);
                 }
@@ -639,6 +854,7 @@ fn spawn_worker(
         })
         .map_err(|e| CaptureError::new(ErrorCode::StartFailed, format!("cannot spawn worker: {e}")))
 }
+
 /// A poisoned lock only means a worker panicked; the data is plain counters, so keep going.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -922,13 +1138,13 @@ mod wasapi {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::pipeline::format::SampleKind;
     use std::f32::consts::PI;
     use std::sync::atomic::AtomicUsize;
 
-    fn src_format() -> SourceFormat {
+    pub(crate) fn src_format() -> SourceFormat {
         SourceFormat {
             sample_rate: 48_000,
             channels: 2,
@@ -941,7 +1157,7 @@ mod tests {
     }
 
     /// 480 stereo float32 frames (10 ms at 48 kHz) of a loud 1 kHz tone.
-    fn loud_packet() -> Vec<u8> {
+    pub(crate) fn loud_packet() -> Vec<u8> {
         (0..480)
             .flat_map(|i| {
                 let v = 0.8 * (2.0 * PI * 1_000.0 * i as f32 / 48_000.0).sin();
@@ -993,6 +1209,7 @@ mod tests {
             stats: CaptureStats::default(),
             pipeline: None,
             error: None,
+            cleanup: Cleanup::Clean,
         };
         let json = serde_json::to_value(&st).unwrap();
         assert_eq!(json["state"], "capturing");
@@ -1000,7 +1217,7 @@ mod tests {
         let top: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
         for k in &top {
             assert!(
-                ["state", "format", "stats", "pipeline", "error"].contains(&k.as_str()),
+                ["state", "format", "stats", "pipeline", "error", "cleanup"].contains(&k.as_str()),
                 "{k}"
             );
         }
@@ -1021,7 +1238,7 @@ mod tests {
     // ---- lifecycle with fake sources (no hardware) ----
 
     #[derive(Clone)]
-    enum Behavior {
+    pub(crate) enum Behavior {
         /// Delivers one loud 10 ms packet per tick until stopped.
         Tick,
         /// Starts, then delivers nothing (a silent device) until stopped.
@@ -1042,10 +1259,10 @@ mod tests {
         },
     }
 
-    struct Fake {
-        behavior: Behavior,
-        live: Arc<AtomicUsize>,
-        max_live: Arc<AtomicUsize>,
+    pub(crate) struct Fake {
+        pub(crate) behavior: Behavior,
+        pub(crate) live: Arc<AtomicUsize>,
+        pub(crate) max_live: Arc<AtomicUsize>,
     }
 
     struct LiveGuard(Arc<AtomicUsize>);
@@ -1155,7 +1372,7 @@ mod tests {
         (Arc::new(c), live, max_live)
     }
 
-    fn gated(honor_stop: bool, late_buffer: bool) -> (Behavior, Arc<AtomicBool>) {
+    pub(crate) fn gated(honor_stop: bool, late_buffer: bool) -> (Behavior, Arc<AtomicBool>) {
         let gate = Arc::new(AtomicBool::new(false));
         (
             Behavior::Gated {
@@ -1192,7 +1409,7 @@ mod tests {
     const LONG: Duration = Duration::from_secs(5);
     const SHORT: Duration = Duration::from_millis(120);
 
-    fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
+    pub(crate) fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
         for _ in 0..500 {
             if cond() {
                 return true;

@@ -8,15 +8,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { LocaleProvider } from "../i18n";
 import { LOCALE_STORAGE_KEY } from "../i18n/storage";
 import { CapturePanel } from "./CapturePanel";
-import type { CaptureStatus } from "./capture";
+import type { CaptureStatus, SessionInfo } from "./capture";
 import type { DeviceSelection } from "./outputDevices";
+
+const noStats = { framesCaptured: 0, buffers: 0, silentBuffers: 0, discontinuities: 0, level: null };
 
 const idle: CaptureStatus = {
   state: "idle",
+  session: null,
   format: null,
-  stats: { framesCaptured: 0, buffers: 0, silentBuffers: 0, discontinuities: 0, level: null },
+  stats: noStats,
   pipeline: null,
   error: null,
+  cleanup: "clean",
 };
 
 const pipelineStatus = {
@@ -37,19 +41,68 @@ const pipelineStatus = {
   consumerActive: true,
 };
 
-const capturing = (frames: number, level: number | null = 0.4): CaptureStatus => ({
+const info = (over: Partial<SessionInfo> = {}): SessionInfo => ({
+  id: 1,
+  segment: 1,
+  pauses: 0,
+  resumes: 0,
+  activeMs: 4200,
+  pausedMs: 0,
+  totals: {
+    sourceFrames: 48000,
+    chunksProduced: 100,
+    chunksConsumed: 98,
+    chunksDropped: 1,
+    chunksDiscarded: 1,
+    discontinuities: 0,
+    lossMarkers: 0,
+  },
+  ...over,
+});
+
+const capturing = (
+  frames: number,
+  level: number | null = 0.4,
+  session: Partial<SessionInfo> = {},
+): CaptureStatus => ({
   state: "capturing",
+  session: info(session),
   format: { sampleRate: 48000, channels: 2, sampleFormat: "float32" },
   stats: { framesCaptured: frames, buffers: 3, silentBuffers: 1, discontinuities: 2, level },
   pipeline: { ...pipelineStatus },
   error: null,
+  cleanup: "clean",
 });
 
-type Handlers = Partial<Record<"start_capture" | "stop_capture" | "capture_status", (arg?: unknown) => unknown>>;
+const paused = (over: Partial<CaptureStatus> = {}): CaptureStatus => ({
+  state: "paused",
+  session: info({ pauses: 1, pausedMs: 2000 }),
+  format: null,
+  stats: noStats,
+  pipeline: null,
+  error: null,
+  cleanup: "clean",
+  ...over,
+});
 
-function backend(h: Handlers) {
+type Command =
+  | "start_capture"
+  | "pause_capture"
+  | "resume_capture"
+  | "stop_capture"
+  | "capture_status";
+type Handlers = Partial<Record<Command, (arg?: unknown) => unknown>>;
+
+/**
+ * `capture_status` answers "idle" until `start_capture` has been invoked, like the real
+ * controller, unless the test says a native session already exists.
+ */
+function backend(h: Handlers, opts: { existing?: boolean } = {}) {
+  let started = false;
   vi.mocked(invoke).mockImplementation(((command: string, args?: unknown) => {
-    const fn = h[command as keyof Handlers];
+    if (command === "start_capture") started = true;
+    if (command === "capture_status" && !started && !opts.existing) return Promise.resolve(idle);
+    const fn = h[command as Command];
     if (!fn) return Promise.reject(new Error(`unexpected command ${command}`));
     try {
       return Promise.resolve(fn(args));
@@ -59,8 +112,17 @@ function backend(h: Handlers) {
   }) as never);
 }
 
-const calls = (command: string) =>
-  vi.mocked(invoke).mock.calls.filter(([c]) => c === command);
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const calls = (command: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === command);
 
 function mount(
   { locale = "en", selection = { kind: "systemDefault" } as DeviceSelection } = {},
@@ -73,6 +135,9 @@ function mount(
     </LocaleProvider>,
   );
 }
+
+const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+const enabled = (name: string) => !button(name).disabled;
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
@@ -88,7 +153,10 @@ describe("CapturePanel", () => {
     expect(screen.getByText(/entire output mix of the selected device/)).toBeTruthy();
     expect(screen.getByText(/your own voice if it is routed to that output/)).toBeTruthy();
     expect(screen.getByText(/The microphone is not captured/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Stop capture" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(enabled("Start capture")).toBe(true);
+    for (const name of ["Pause capture", "Resume capture", "Stop capture"]) {
+      expect(enabled(name)).toBe(false);
+    }
     expect(calls("start_capture")).toHaveLength(0);
   });
 
@@ -96,17 +164,20 @@ describe("CapturePanel", () => {
     backend({ start_capture: () => capturing(0, null), capture_status: () => capturing(10) });
     const onActive = vi.fn();
     mount({ selection: { kind: "communicationsDefault" } }, onActive);
-    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
+    await userEvent.click(button("Start capture"));
     expect(await screen.findByText("Capturing the audio output")).toBeTruthy();
     expect(calls("start_capture")[0][1]).toEqual({ selection: { kind: "communicationsDefault" } });
     expect(onActive).toHaveBeenLastCalledWith(true);
-    expect((screen.getByRole("button", { name: "Start capture" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(enabled("Start capture")).toBe(false);
+    expect(enabled("Pause capture")).toBe(true);
+    expect(enabled("Resume capture")).toBe(false);
+    expect(enabled("Stop capture")).toBe(true);
   });
 
   it("shows live counters and the level from polled status", async () => {
     backend({ start_capture: () => capturing(0, null), capture_status: () => capturing(96000, 0.5) });
     mount();
-    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
+    await userEvent.click(button("Start capture"));
     expect(await screen.findByText("Frames captured: 96000", {}, { timeout: 3000 })).toBeTruthy();
     expect(screen.getByText("Silent buffers: 1")).toBeTruthy();
     expect(screen.getByText("Discontinuities: 2")).toBeTruthy();
@@ -117,7 +188,7 @@ describe("CapturePanel", () => {
   it("shows non-sensitive pipeline diagnostics", async () => {
     backend({ start_capture: () => capturing(0, null), capture_status: () => capturing(5) });
     mount();
-    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
+    await userEvent.click(button("Start capture"));
     expect(await screen.findByText("Processing: 48000 Hz to 16000 Hz mono", {}, { timeout: 3000 })).toBeTruthy();
     expect(screen.getByText("Queue: 2 of 150 chunks (peak 9)")).toBeTruthy();
     expect(screen.getByText("Dropped chunks: 4")).toBeTruthy();
@@ -131,7 +202,7 @@ describe("CapturePanel", () => {
     status.pipeline = { ...pipelineStatus, consumerActive: false, orderViolations: 2, sanitizedSamples: 3 };
     backend({ start_capture: () => capturing(0, null), capture_status: () => status });
     mount();
-    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
+    await userEvent.click(button("Start capture"));
     expect(await screen.findByText("Diagnostic consumer: waiting for audio", {}, { timeout: 3000 })).toBeTruthy();
     expect(screen.getByText("Processing problems: 5")).toBeTruthy();
   });
@@ -139,8 +210,305 @@ describe("CapturePanel", () => {
   it("explains when no audio has arrived since the last update", async () => {
     backend({ start_capture: () => capturing(0, null), capture_status: () => capturing(5, null) });
     mount();
-    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
+    await userEvent.click(button("Start capture"));
     expect(await screen.findByText(/No audio has arrived since the last update/, {}, { timeout: 3000 })).toBeTruthy();
+  });
+
+  it("shows session metadata: identity, segment, pauses, durations and session totals", async () => {
+    backend({
+      start_capture: () => capturing(0, null, { id: 7, segment: 3, pauses: 2, resumes: 2, activeMs: 12400, pausedMs: 5600 }),
+      capture_status: () => capturing(1, null, { id: 7, segment: 3, pauses: 2, resumes: 2, activeMs: 12400, pausedMs: 5600 }),
+    });
+    mount();
+    await userEvent.click(button("Start capture"));
+    expect(await screen.findByText("Session 7, segment 3")).toBeTruthy();
+    expect(screen.getByText("Pauses: 2, resumes: 2")).toBeTruthy();
+    expect(screen.getByText("Active: 12 s, paused: 6 s")).toBeTruthy();
+    expect(screen.getByText("Frames captured in the session: 48000")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Session chunks: 100 produced, 98 consumed, 1 dropped (overload), 1 discarded at pause or stop",
+      ),
+    ).toBeTruthy();
+  });
+
+  describe("pause and resume", () => {
+    it("does not claim the capture is paused until the native controller confirms it", async () => {
+      const gate = deferred<CaptureStatus>();
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => capturing(5),
+        pause_capture: () => gate.promise,
+      });
+      mount();
+      await userEvent.click(button("Start capture"));
+      await screen.findByText("Capturing the audio output");
+      await userEvent.click(button("Pause capture"));
+
+      // The request is in flight: the UI says it is pausing, never that it is paused.
+      expect(screen.getByText("Pausing: releasing the audio device…")).toBeTruthy();
+      expect(screen.queryByText(/Capture paused/)).toBeNull();
+      expect(screen.queryByText("Capturing the audio output")).toBeNull();
+      for (const name of ["Start capture", "Pause capture", "Resume capture"]) {
+        expect(enabled(name)).toBe(false);
+      }
+      expect(enabled("Stop capture")).toBe(true);
+
+      gate.resolve(paused());
+      expect(await screen.findByText("Capture paused. Vozvi is not collecting audio.")).toBeTruthy();
+      expect(enabled("Resume capture")).toBe(true);
+      expect(enabled("Pause capture")).toBe(false);
+      expect(enabled("Start capture")).toBe(false);
+      expect(enabled("Stop capture")).toBe(true);
+      expect(calls("pause_capture")).toHaveLength(1);
+    });
+
+    it("hides the live segment diagnostics while paused but keeps the session totals", async () => {
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => capturing(5),
+        pause_capture: () => paused(),
+      });
+      mount();
+      await userEvent.click(button("Start capture"));
+      await screen.findByText("Capturing the audio output");
+      await userEvent.click(button("Pause capture"));
+      await screen.findByText(/Capture paused/);
+      expect(screen.queryByText(/^Format:/)).toBeNull();
+      expect(screen.queryByText(/^Queue:/)).toBeNull();
+      expect(screen.queryByLabelText("Signal level")).toBeNull();
+      expect(screen.getByText("Frames captured in the session: 48000")).toBeTruthy();
+      expect(screen.getByText("Pauses: 1, resumes: 0")).toBeTruthy();
+    });
+
+    it("resumes into a new segment of the same session", async () => {
+      let state: "capturing" | "paused" = "capturing";
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => (state === "capturing" ? capturing(5) : paused()),
+        pause_capture: () => {
+          state = "paused";
+          return paused();
+        },
+        resume_capture: () => {
+          state = "capturing";
+          return capturing(0, null, { segment: 2, pauses: 1, resumes: 1 });
+        },
+      });
+      const onActive = vi.fn();
+      mount({}, onActive);
+      await userEvent.click(button("Start capture"));
+      await userEvent.click(await screen.findByRole("button", { name: "Pause capture" }));
+      await screen.findByText(/Capture paused/);
+      await userEvent.click(button("Resume capture"));
+      expect(await screen.findByText("Capturing the audio output")).toBeTruthy();
+      expect(screen.getByText("Session 1, segment 2")).toBeTruthy();
+      expect(screen.getByText("Pauses: 1, resumes: 1")).toBeTruthy();
+      expect(calls("resume_capture")).toHaveLength(1);
+      expect(calls("start_capture")).toHaveLength(1); // resume never creates a new session
+      expect(onActive).not.toHaveBeenLastCalledWith(false);
+    });
+
+    it("keeps the output locked while paused and unlocks it only after stop", async () => {
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => paused(),
+        pause_capture: () => paused(),
+        stop_capture: () => idle,
+      });
+      const onActive = vi.fn();
+      mount({}, onActive);
+      await userEvent.click(button("Start capture"));
+      await userEvent.click(await screen.findByRole("button", { name: "Pause capture" }));
+      await screen.findByText(/Capture paused/);
+      expect(onActive).toHaveBeenLastCalledWith(true);
+      await userEvent.click(button("Stop capture"));
+      await waitFor(() => expect(screen.getByText("Not capturing")).toBeTruthy());
+      expect(onActive).toHaveBeenLastCalledWith(false);
+      expect(enabled("Start capture")).toBe(true);
+      expect(screen.queryByText(/Session 1/)).toBeNull();
+    });
+
+    it("keeps the session paused and offers a retry when resume fails", async () => {
+      let attempts = 0;
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () =>
+          attempts === 0
+            ? paused()
+            : paused({ error: { code: "endpointUnavailable", detail: "x" } }),
+        pause_capture: () => paused(),
+        resume_capture: () => {
+          attempts += 1;
+          if (attempts === 1) throw { code: "endpointUnavailable", detail: "x" };
+          return capturing(0, null, { segment: 3, resumes: 1, pauses: 1 });
+        },
+      });
+      mount();
+      await userEvent.click(button("Start capture"));
+      await userEvent.click(await screen.findByRole("button", { name: "Pause capture" }));
+      await screen.findByText(/Capture paused/);
+      await userEvent.click(button("Resume capture"));
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "The selected output device is not available.",
+      );
+      // Still paused, not capturing, and the user can retry or stop.
+      expect(screen.getByText("Capture paused. Vozvi is not collecting audio.")).toBeTruthy();
+      expect(screen.getByText(/Resume failed and the session is still paused/)).toBeTruthy();
+      expect(screen.queryByText("Capturing the audio output")).toBeNull();
+      expect(enabled("Resume capture")).toBe(true);
+      expect(enabled("Stop capture")).toBe(true);
+      await userEvent.click(button("Resume capture"));
+      expect(await screen.findByText("Capturing the audio output")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("never shows paused when pausing could not be confirmed, and blocks resume while cleanup is pending", async () => {
+      const unconfirmed: CaptureStatus = {
+        ...paused(),
+        state: "error",
+        cleanup: "consumerPending",
+        error: { code: "shutdownIncomplete", detail: "x" },
+      };
+      let paused_: boolean | null = null;
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => (paused_ === null ? capturing(5) : unconfirmed),
+        pause_capture: () => {
+          paused_ = true;
+          throw { code: "shutdownIncomplete", detail: "x" };
+        },
+      });
+      mount();
+      await userEvent.click(button("Start capture"));
+      await userEvent.click(await screen.findByRole("button", { name: "Pause capture" }));
+      expect((await screen.findByRole("alert")).textContent).toMatch(/has not released the audio device/);
+      expect(await screen.findByText("Waiting for the audio device to be released…")).toBeTruthy();
+      expect(screen.queryByText(/Capture paused/)).toBeNull();
+      expect(screen.getByText(/Capture needs attention/)).toBeTruthy();
+      expect(enabled("Resume capture")).toBe(false);
+      expect(enabled("Start capture")).toBe(false);
+      expect(enabled("Stop capture")).toBe(true);
+    });
+  });
+
+  describe("pending requests", () => {
+    it("prevents duplicate requests while one is pending", async () => {
+      const gate = deferred<CaptureStatus>();
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => capturing(1),
+        pause_capture: () => gate.promise,
+      });
+      mount();
+      await userEvent.click(button("Start capture"));
+      await screen.findByText("Capturing the audio output");
+      const pause = button("Pause capture");
+      await userEvent.click(pause);
+      await userEvent.click(pause);
+      await userEvent.click(pause);
+      expect(calls("pause_capture")).toHaveLength(1);
+      gate.resolve(paused());
+      await screen.findByText(/Capture paused/);
+    });
+
+    it("disables Start and enables Stop while a start is still in flight", async () => {
+      const gate = deferred<CaptureStatus>();
+      backend({ start_capture: () => gate.promise, capture_status: () => idle });
+      const onActive = vi.fn();
+      mount({}, onActive);
+      await userEvent.click(button("Start capture"));
+      expect(screen.getByText("Starting capture…")).toBeTruthy();
+      expect(enabled("Start capture")).toBe(false);
+      expect(enabled("Stop capture")).toBe(true);
+      expect(onActive).toHaveBeenLastCalledWith(true);
+      gate.resolve(capturing(0, null));
+      expect(await screen.findByText("Capturing the audio output")).toBeTruthy();
+    });
+
+    it("lets Stop supersede a pending start without showing a stale error", async () => {
+      const start = deferred<CaptureStatus>();
+      backend({
+        start_capture: () => start.promise,
+        capture_status: () => idle,
+        stop_capture: () => idle,
+      });
+      const onActive = vi.fn();
+      mount({}, onActive);
+      await userEvent.click(button("Start capture"));
+      await userEvent.click(button("Stop capture"));
+      await waitFor(() => expect(screen.getByText("Not capturing")).toBeTruthy());
+      // The cancelled start is rejected natively afterwards; that must not surface.
+      start.reject({ code: "invalidState", detail: "cancelled" });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByText("Not capturing")).toBeTruthy();
+      expect(enabled("Start capture")).toBe(true);
+      expect(onActive).toHaveBeenLastCalledWith(false);
+      expect(calls("stop_capture")).toHaveLength(1);
+    });
+  });
+
+  describe("reconciliation with the native controller", () => {
+    it("adopts a native state change that no button caused", async () => {
+      let native: CaptureStatus = capturing(5);
+      backend({ start_capture: () => capturing(0, null), capture_status: () => native });
+      mount();
+      await userEvent.click(button("Start capture"));
+      await screen.findByText("Capturing the audio output");
+      native = paused();
+      expect(await screen.findByText(/Capture paused/, {}, { timeout: 3000 })).toBeTruthy();
+      expect(enabled("Resume capture")).toBe(true);
+      expect(enabled("Pause capture")).toBe(false);
+    });
+
+    it("picks up a session that already exists natively when the panel mounts", async () => {
+      backend({ capture_status: () => paused() }, { existing: true });
+      const onActive = vi.fn();
+      mount({}, onActive);
+      expect(await screen.findByText(/Capture paused/)).toBeTruthy();
+      expect(enabled("Resume capture")).toBe(true);
+      expect(enabled("Start capture")).toBe(false);
+      expect(onActive).toHaveBeenLastCalledWith(true);
+      expect(calls("start_capture")).toHaveLength(0);
+    });
+
+    it("shows a worker failure as an error state that can be resumed or stopped", async () => {
+      const failed: CaptureStatus = {
+        ...paused(),
+        state: "error",
+        error: { code: "captureFailed", detail: "x" },
+      };
+      backend({ start_capture: () => capturing(0, null), capture_status: () => failed });
+      mount();
+      await userEvent.click(button("Start capture"));
+      expect((await screen.findByRole("alert", {}, { timeout: 3000 })).textContent).toBe(
+        "Capture stopped unexpectedly. Resume to try again, or stop the session.",
+      );
+      expect(screen.getByText(/Capture needs attention/)).toBeTruthy();
+      expect(screen.queryByText("Capturing the audio output")).toBeNull();
+      expect(enabled("Resume capture")).toBe(true);
+      expect(enabled("Stop capture")).toBe(true);
+      expect(enabled("Pause capture")).toBe(false);
+    });
+
+    it("reports an unreadable status instead of pretending everything is fine", async () => {
+      let broken = false;
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => {
+          if (broken) throw new Error("ipc down");
+          return capturing(1);
+        },
+      });
+      mount();
+      await userEvent.click(button("Start capture"));
+      await screen.findByText("Capturing the audio output");
+      broken = true;
+      expect((await screen.findByRole("alert", {}, { timeout: 3000 })).textContent).toMatch(
+        /Capture stopped unexpectedly/,
+      );
+    });
   });
 
   it("stops and returns to idle, calling stop exactly once", async () => {
@@ -151,12 +519,12 @@ describe("CapturePanel", () => {
     });
     const onActive = vi.fn();
     mount({}, onActive);
-    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Stop capture" }).then((b) => b));
+    await userEvent.click(button("Start capture"));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop capture" }));
     await waitFor(() => expect(screen.getByText("Not capturing")).toBeTruthy());
     expect(calls("stop_capture")).toHaveLength(1);
     expect(onActive).toHaveBeenLastCalledWith(false);
-    expect((screen.getByRole("button", { name: "Start capture" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(enabled("Start capture")).toBe(true);
   });
 
   it.each([
@@ -166,15 +534,16 @@ describe("CapturePanel", () => {
     ["startFailed", "Capture could not start. Try another output device."],
     ["shutdownIncomplete", "The previous capture has not released the audio device yet. Wait a moment and try again."],
     ["unsupportedFormat", "This output device uses an audio format Vozvi cannot process yet."],
+    ["invalidState", "That action is not available in the current capture state."],
     ["unsupportedPlatform", "Audio capture is only supported on Windows."],
-  ])("shows a localized recoverable error for %s without activating", async (code, message) => {
-    backend({ start_capture: () => { throw { code, detail: "x" }; } });
+  ])("shows a localized recoverable error for %s and unlocks the output again", async (code, message) => {
+    backend({ start_capture: () => { throw { code, detail: "x" }; }, capture_status: () => idle });
     const onActive = vi.fn();
     mount({}, onActive);
-    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
+    await userEvent.click(button("Start capture"));
     expect((await screen.findByRole("alert")).textContent).toBe(message);
-    expect(onActive).not.toHaveBeenCalledWith(true);
-    expect((screen.getByRole("button", { name: "Start capture" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(onActive).toHaveBeenLastCalledWith(false);
+    expect(enabled("Start capture")).toBe(true);
   });
 
   it("recovers after an error: a later start succeeds and clears the message", async () => {
@@ -184,44 +553,82 @@ describe("CapturePanel", () => {
         if (fail) throw { code: "endpointUnavailable", detail: "x" };
         return capturing(0, null);
       },
-      capture_status: () => capturing(1),
+      capture_status: () => (fail ? idle : capturing(1)),
     });
     mount();
-    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
+    await userEvent.click(button("Start capture"));
     await screen.findByRole("alert");
     fail = false;
-    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
+    await userEvent.click(button("Start capture"));
     expect(await screen.findByText("Capturing the audio output")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("falls back to idle with an error when the native capture ends on its own", async () => {
-    backend({
-      start_capture: () => capturing(0, null),
-      capture_status: () => ({ ...idle, state: "error", error: { code: "captureFailed", detail: "x" } }),
+  describe("accessibility", () => {
+    it("exposes four named buttons and a polite status for the current state", async () => {
+      backend({ start_capture: () => capturing(0, null), capture_status: () => capturing(1) });
+      mount();
+      for (const name of ["Start capture", "Pause capture", "Resume capture", "Stop capture"]) {
+        expect(button(name).tagName).toBe("BUTTON");
+      }
+      expect(screen.getByRole("status").textContent).toBe("Not capturing");
+      await userEvent.click(button("Start capture"));
+      await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Capturing the audio output"));
     });
-    const onActive = vi.fn();
-    mount({}, onActive);
-    await userEvent.click(screen.getByRole("button", { name: "Start capture" }));
-    expect((await screen.findByRole("alert", {}, { timeout: 3000 })).textContent).toBe(
-      "Capture stopped unexpectedly. Start it again.",
-    );
-    expect(onActive).toHaveBeenLastCalledWith(false);
-  });
 
-  it("is keyboard operable and renders in Spanish", async () => {
-    backend({ start_capture: () => capturing(0, null), capture_status: () => capturing(2) });
-    mount({ locale: "es" });
-    expect(screen.getByRole("heading", { name: "Captura de audio (diagnóstico)" })).toBeTruthy();
-    expect(screen.getByText(/El micrófono no se captura/)).toBeTruthy();
-    expect(screen.getByText("Sin capturar")).toBeTruthy();
-    const start = screen.getByRole("button", { name: "Iniciar captura" });
-    start.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(await screen.findByText("Capturando la salida de audio")).toBeTruthy();
-    expect(await screen.findByText(/Fotogramas capturados/, {}, { timeout: 3000 })).toBeTruthy();
-    expect(screen.getByText("Procesamiento: 48000 Hz a 16000 Hz mono")).toBeTruthy();
-    expect(screen.getByText("Cola: 2 de 150 fragmentos (máximo 9)")).toBeTruthy();
-    expect(screen.getByText("Consumidor de diagnóstico: recibiendo audio")).toBeTruthy();
+    it("is operable by keyboard alone and tab skips the unavailable controls", async () => {
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => capturing(2),
+        pause_capture: () => paused(),
+      });
+      mount();
+      const start = button("Start capture");
+      start.focus();
+      await userEvent.keyboard("{Enter}");
+      await screen.findByText("Capturing the audio output");
+      // While capturing: Pause and Stop are available, Start and Resume are skipped.
+      const pause = button("Pause capture");
+      pause.focus();
+      await userEvent.tab();
+      expect(document.activeElement).toBe(button("Stop capture"));
+      pause.focus();
+      await userEvent.keyboard(" ");
+      await screen.findByText(/Capture paused/);
+      expect(calls("pause_capture")).toHaveLength(1);
+    });
+
+    it("renders every control and state in Spanish, with no English left behind", async () => {
+      backend({
+        start_capture: () => capturing(0, null),
+        capture_status: () => capturing(2),
+        pause_capture: () => paused(),
+        resume_capture: () => capturing(0, null, { segment: 2, resumes: 1, pauses: 1 }),
+      });
+      mount({ locale: "es" });
+      expect(screen.getByRole("heading", { name: "Captura de audio (diagnóstico)" })).toBeTruthy();
+      expect(screen.getByText(/El micrófono no se captura/)).toBeTruthy();
+      expect(screen.getByText("Sin capturar")).toBeTruthy();
+      const start = button("Iniciar captura");
+      start.focus();
+      await userEvent.keyboard("{Enter}");
+      expect(await screen.findByText("Capturando la salida de audio")).toBeTruthy();
+      expect(await screen.findByText(/^Fotogramas capturados: /, {}, { timeout: 3000 })).toBeTruthy();
+      expect(screen.getByText("Procesamiento: 48000 Hz a 16000 Hz mono")).toBeTruthy();
+      expect(screen.getByText("Cola: 2 de 150 fragmentos (máximo 9)")).toBeTruthy();
+      expect(screen.getByText("Consumidor de diagnóstico: recibiendo audio")).toBeTruthy();
+      expect(screen.getByText("Sesión 1, segmento 1")).toBeTruthy();
+
+      await userEvent.click(button("Pausar captura"));
+      expect(await screen.findByText("Captura en pausa. Vozvi no está recopilando audio.")).toBeTruthy();
+      expect(enabled("Reanudar captura")).toBe(true);
+      expect(screen.getByText("Pausas: 1, reanudaciones: 0")).toBeTruthy();
+      expect(screen.getByText("Activa: 4 s, en pausa: 2 s")).toBeTruthy();
+
+      await userEvent.click(button("Reanudar captura"));
+      expect(await screen.findByText("Sesión 1, segmento 2")).toBeTruthy();
+      expect(button("Detener captura").disabled).toBe(false);
+      expect(screen.queryByText(/Pause capture|Resume capture|paused/i)).toBeNull();
+    });
   });
 });

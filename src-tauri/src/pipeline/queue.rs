@@ -23,12 +23,15 @@ use std::time::Instant;
 pub struct AudioChunk {
     /// Capture session this chunk belongs to.
     pub session: u64,
-    /// Increases by one per chunk within a session, including chunks later dropped.
+    /// Capture segment within the session: 1 for the first capture, plus one per resume.
+    /// `(session, segment, seq)` identifies a chunk; `seq` and `start_sample` restart per segment.
+    pub segment: u32,
+    /// Increases by one per chunk within a segment, including chunks later dropped.
     pub seq: u64,
     pub sample_rate: u32,
-    /// Index of the first sample on the session's output timeline.
+    /// Index of the first sample on the segment's output timeline.
     pub start_sample: u64,
-    /// Source frames consumed from the device up to the end of this chunk.
+    /// Source frames consumed from the device in this segment up to the end of this chunk.
     pub source_frames_end: u64,
     /// When the chunk was completed.
     pub captured_at: Instant,
@@ -148,6 +151,7 @@ pub(crate) mod tests {
     pub(crate) fn chunk(seq: u64) -> AudioChunk {
         AudioChunk {
             session: 1,
+            segment: 1,
             seq,
             sample_rate: 16_000,
             start_sample: seq * 320,

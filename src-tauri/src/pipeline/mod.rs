@@ -64,6 +64,7 @@ pub struct Pipeline {
     resampler: StreamResampler,
     queue: Arc<ChunkQueue>,
     session: u64,
+    segment: u32,
     decoded: Vec<f32>,
     mono: Vec<f32>,
     resampled: Vec<f32>,
@@ -90,12 +91,27 @@ impl std::fmt::Display for PipelineError {
 }
 
 impl Pipeline {
-    /// Builds a pipeline for a validated source format. Fails on unsupported or inconsistent
-    /// metadata so such audio is never interpreted.
+    /// First segment of a session (no preceding gap). Used by tests; production code builds
+    /// every segment with `Pipeline::for_segment`.
+    #[cfg(test)]
     pub fn new(
         format: SourceFormat,
         session: u64,
         queue: Arc<ChunkQueue>,
+    ) -> Result<Self, PipelineError> {
+        Self::for_segment(format, session, 1, queue, false)
+    }
+
+    /// Builds a pipeline for one capture segment of `session`. Fails on unsupported or
+    /// inconsistent metadata so such audio is never interpreted. `after_gap` marks a segment
+    /// that follows an interval in which nothing was captured (a resume): its first chunk is
+    /// flagged as a discontinuity even if the source does not report one.
+    pub fn for_segment(
+        format: SourceFormat,
+        session: u64,
+        segment: u32,
+        queue: Arc<ChunkQueue>,
+        after_gap: bool,
     ) -> Result<Self, PipelineError> {
         format.validate().map_err(PipelineError::Format)?;
         let resampler = StreamResampler::new(format.sample_rate, OUTPUT_RATE)
@@ -112,13 +128,14 @@ impl Pipeline {
             resampler,
             queue,
             session,
+            segment,
             decoded: Vec::with_capacity(MAX_FRAMES_PER_STEP * channels),
             mono: Vec::with_capacity(MAX_FRAMES_PER_STEP),
             resampled: Vec::with_capacity(MAX_FRAMES_PER_STEP),
             accumulator: Vec::with_capacity(CHUNK_SAMPLES * 2 + MAX_FRAMES_PER_STEP),
             seq: 0,
             next_start_sample: 0,
-            pending_discontinuity: false,
+            pending_discontinuity: after_gap,
             counters,
             format,
         })
@@ -179,6 +196,7 @@ impl Pipeline {
             let samples: Vec<f32> = self.accumulator.drain(..CHUNK_SAMPLES).collect();
             let chunk = AudioChunk {
                 session: self.session,
+                segment: self.segment,
                 seq: self.seq,
                 sample_rate: OUTPUT_RATE,
                 start_sample: self.next_start_sample,
@@ -267,6 +285,41 @@ mod tests {
             assert_eq!(c.source_frames, frames as u64);
             assert_eq!(c.chunks_produced as usize, chunks.len());
         }
+    }
+
+    #[test]
+    fn a_segment_after_a_gap_flags_its_first_chunk_and_carries_its_segment_number() {
+        for rate in [44_100u32, 48_000] {
+            let q = Arc::new(ChunkQueue::new(1000));
+            let mut p =
+                Pipeline::for_segment(float_stereo(rate), 9, 3, Arc::clone(&q), true).unwrap();
+            let data = stereo_sine(1_000.0, rate, rate as usize / 2, 0.5);
+            // The source itself reports no discontinuity: the marker comes from the resume.
+            for part in data.chunks((rate as usize / 100) * 8) {
+                p.push_packet(part, (part.len() / 8) as u32, 0);
+            }
+            let chunks = drain(&q);
+            assert!(chunks.len() > 10);
+            assert!(chunks[0].discontinuity, "first resumed chunk follows a gap");
+            assert!(chunks[1..].iter().all(|c| !c.discontinuity));
+            assert!(chunks.iter().all(|c| c.session == 9 && c.segment == 3));
+            assert_eq!(chunks[0].seq, 0, "sequence restarts in a new segment");
+            assert_eq!(chunks[0].start_sample, 0);
+            // A fresh pipeline carries no resampler or accumulator state from before the gap.
+            assert_eq!(p.counters().source_discontinuities, 0);
+        }
+    }
+
+    #[test]
+    fn a_first_segment_is_not_flagged_and_defaults_to_segment_one() {
+        let q = Arc::new(ChunkQueue::new(1000));
+        let mut p = Pipeline::new(float_stereo(48_000), 4, Arc::clone(&q)).unwrap();
+        let data = stereo_sine(1_000.0, 48_000, 24_000, 0.5);
+        for part in data.chunks(480 * 8) {
+            p.push_packet(part, 480, 0);
+        }
+        let chunks = drain(&q);
+        assert!(chunks.iter().all(|c| !c.discontinuity && c.segment == 1));
     }
 
     #[test]
