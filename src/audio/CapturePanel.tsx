@@ -49,7 +49,6 @@ const STATE_TEXT: Record<CaptureState, MessageKey> = {
 const RECOVERY_REASON_TEXT: Record<RecoveryReason, MessageKey> = {
   deviceLost: "captureRecoveryDeviceLost",
   defaultChanged: "captureRecoveryDefaultChanged",
-  deviceAvailable: "captureRecoveryDeviceAvailable",
 };
 
 /** Text while a request is in flight and the native state has not changed yet. */
@@ -232,8 +231,12 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
         </>
       )}
       {native === "capturing" && recoveredNote && <p role="status">{t("captureRecovered")}</p>}
-      {native === "capturing" && status?.outputName && (
-        <p>{t("captureOutputName", { name: status.outputName })}</p>
+      {native === "capturing" && (
+        <p>
+          {status?.outputName
+            ? t("captureOutputName", { name: status.outputName })
+            : t("captureOutputUnnamed")}
+        </p>
       )}
 
       <div className="capture-actions">

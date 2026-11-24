@@ -93,7 +93,7 @@ export type SessionInfo = {
   totals: SessionTotals;
 };
 
-export type RecoveryReason = "deviceLost" | "defaultChanged" | "deviceAvailable";
+export type RecoveryReason = "deviceLost" | "defaultChanged";
 
 /** Progress of the running automatic recovery. */
 export type RecoveryStatus = {

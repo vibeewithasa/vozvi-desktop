@@ -105,7 +105,7 @@ const paused = (over: Partial<CaptureStatus> = {}): CaptureStatus => ({
 
 const recovering = (
   attempt: number,
-  reason: "deviceLost" | "defaultChanged" | "deviceAvailable" = "deviceLost",
+  reason: "deviceLost" | "defaultChanged" = "deviceLost",
   over: Partial<CaptureStatus> = {},
 ): CaptureStatus => ({
   ...paused(),
@@ -223,6 +223,22 @@ describe("CapturePanel", () => {
     expect(enabled("Pause capture")).toBe(true);
     expect(enabled("Resume capture")).toBe(false);
     expect(enabled("Stop capture")).toBe(true);
+  });
+
+  it("names the output in use, or shows a neutral label when Windows gave no name (never an ID)", async () => {
+    backend({ start_capture: () => capturing(0, null), capture_status: () => capturing(10) });
+    await mount();
+    await userEvent.click(button("Start capture"));
+    expect(await screen.findByText("Capturing from: Speakers")).toBeTruthy();
+    cleanup();
+    vi.mocked(invoke).mockReset();
+    backend({
+      start_capture: () => ({ ...capturing(0, null), outputName: null }),
+      capture_status: () => ({ ...capturing(10), outputName: null }),
+    });
+    await mount({ locale: "es" });
+    await userEvent.click(button("Iniciar captura"));
+    expect(await screen.findByText(/su nombre no está disponible/)).toBeTruthy();
   });
 
   it("shows live counters and the level from polled status", async () => {

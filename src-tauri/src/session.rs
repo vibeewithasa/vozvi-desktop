@@ -59,7 +59,9 @@
 //! engine; the engine never calls back into this module.
 
 use crate::audio_devices::DeviceSelection;
-use crate::device_events::{DeviceMonitor, DeviceProbe, SystemProbe, Wake};
+use crate::device_events::{
+    BoundedThread, DeviceMonitor, DeviceProbe, SystemProbe, ThreadCleanup, Wake,
+};
 use crate::loopback::{
     CaptureController, CaptureError, CaptureState, CaptureStats, CaptureStatus, Cleanup, ErrorCode,
     PipelineStatus, SegmentSpec, SegmentTotals, StreamFormat,
@@ -68,7 +70,6 @@ use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,8 +99,6 @@ pub enum RecoveryReason {
     DeviceLost,
     /// The Windows default for the selected role now points at another output.
     DefaultChanged,
-    /// After automatic attempts were used up, the selected output became available again.
-    DeviceAvailable,
 }
 
 /// Progress of the running recovery episode. Non-sensitive.
@@ -128,6 +127,10 @@ pub struct RecoveryPolicy {
     pub deadline: Duration,
     pub storm_limit: usize,
     pub storm_window: Duration,
+    /// At application exit: how long to wait for the supervisor and for the device monitor to
+    /// end. After that the threads are detached (never terminated) and reported as not
+    /// confirmed.
+    pub shutdown_wait: Duration,
 }
 
 impl Default for RecoveryPolicy {
@@ -142,6 +145,7 @@ impl Default for RecoveryPolicy {
             deadline: Duration::from_secs(20),
             storm_limit: 4,
             storm_window: Duration::from_secs(60),
+            shutdown_wait: Duration::from_secs(2),
         }
     }
 }
@@ -195,6 +199,24 @@ pub struct SessionStatus {
     pub devices_revision: u64,
     /// Whether the endpoint notification callback is registered.
     pub device_monitor: bool,
+}
+
+/// What application shutdown achieved. `*_cleanup` says whether the helper thread really ended
+/// (`Confirmed`), only had its stop requested (`Requested`), or ended with its callback kept
+/// alive on purpose (`Retained`); `session.cleanup` says whether the audio worker is released.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShutdownReport {
+    pub session: SessionStatus,
+    pub monitor: ThreadCleanup,
+    pub supervisor: ThreadCleanup,
+}
+
+impl ShutdownReport {
+    pub fn is_confirmed(&self) -> bool {
+        self.session.cleanup == Cleanup::Clean
+            && self.monitor == ThreadCleanup::Confirmed
+            && self.supervisor == ThreadCleanup::Confirmed
+    }
 }
 
 /// What a session settles into once a pending worker shutdown finally completes.
@@ -306,14 +328,6 @@ struct Core {
     revision: u64,
     recovery: Option<Episode>,
     episode_counter: u64,
-    /// After automatic attempts ended on a device-related error, a new episode may start once
-    /// the selected output resolves again (never a retry loop: it needs a device change).
-    armed: bool,
-    /// rmed is only acted on after a device change newer than this revision (or once, right
-    /// after verified cleanup, when rmed_ready is set): a failing device is never retried
-    /// in a loop, only when Windows reports something new.
-    armed_revision: u64,
-    armed_ready: bool,
     devices_revision: u64,
     /// The devices_revision last evaluated for a default-role selection: a running capture is
     /// only re-resolved after Windows reported a change, never on a timer.
@@ -342,7 +356,6 @@ enum Todo {
         epoch: u64,
         selection: DeviceSelection,
         current: Option<String>,
-        armed: bool,
     },
     Attempt(AttemptPlan),
 }
@@ -361,7 +374,7 @@ pub struct SessionController {
     /// Set when the application starts closing: no recovery attempt may start any more.
     closing: AtomicBool,
     monitor: Mutex<Option<DeviceMonitor>>,
-    supervisor: Mutex<Option<JoinHandle<()>>>,
+    supervisor: Mutex<Option<BoundedThread>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -381,6 +394,10 @@ fn shutdown_incomplete() -> CaptureError {
         ErrorCode::ShutdownIncomplete,
         "the previous capture has not released the audio device yet",
     )
+}
+
+fn closing_error() -> CaptureError {
+    CaptureError::new(ErrorCode::InvalidState, "the application is closing")
 }
 
 fn cancelled(by: &str) -> CaptureError {
@@ -425,11 +442,10 @@ impl SessionController {
     ) -> Arc<Self> {
         let sc = Arc::new(Self::build(engine, probe, policy, true));
         let (weak, wake) = (Arc::downgrade(&sc), Arc::clone(&sc.wake));
-        let handle = std::thread::Builder::new()
-            .name("vozvi-session-supervisor".into())
-            .spawn(move || supervisor_loop(weak, wake))
-            .ok();
-        *lock(&sc.supervisor) = handle;
+        let thread = BoundedThread::spawn("vozvi-session-supervisor", move || {
+            supervisor_loop(weak, wake)
+        });
+        *lock(&sc.supervisor) = thread;
         sc
     }
 
@@ -453,9 +469,6 @@ impl SessionController {
                 revision: 0,
                 recovery: None,
                 episode_counter: 0,
-                armed: false,
-                armed_revision: 0,
-                armed_ready: false,
                 devices_revision: 0,
                 probed_revision: 0,
             }),
@@ -491,7 +504,10 @@ impl SessionController {
         let (epoch, spec) = {
             let mut c = lock(&self.core);
             self.refresh(&mut c);
-            if c.life != SessionState::Idle || self.closing.load(Ordering::SeqCst) {
+            if self.closing.load(Ordering::SeqCst) {
+                return Err(closing_error());
+            }
+            if c.life != SessionState::Idle {
                 return Err(CaptureError::new(
                     ErrorCode::AlreadyRunning,
                     "a capture session already exists",
@@ -511,7 +527,6 @@ impl SessionController {
             c.in_flight = true;
             c.error = None;
             c.recovery = None;
-            c.armed = false;
             (c.epoch, spec)
         };
         let segment = spec.segment;
@@ -533,7 +548,6 @@ impl SessionController {
                     c.life = SessionState::Pausing;
                     c.epoch += 1;
                     c.recovery = None;
-                    c.armed = false;
                     if let Some(l) = c.logical.as_mut() {
                         l.stop_active_clock();
                     }
@@ -610,6 +624,9 @@ impl SessionController {
         let (epoch, spec) = {
             let mut c = lock(&self.core);
             self.refresh(&mut c);
+            if self.closing.load(Ordering::SeqCst) {
+                return Err(closing_error());
+            }
             match c.life {
                 SessionState::Paused => {}
                 SessionState::Capturing => return Ok(self.status_locked(&mut c)),
@@ -650,7 +667,6 @@ impl SessionController {
             c.in_flight = true;
             c.error = None;
             c.recovery = None;
-            c.armed = false;
             (c.epoch, spec)
         };
         let segment = spec.segment;
@@ -674,7 +690,6 @@ impl SessionController {
             c.life = SessionState::Stopping;
             c.epoch += 1; // supersedes any operation still running in another thread
             c.recovery = None;
-            c.armed = false;
             if let Some(l) = c.logical.as_mut() {
                 l.stop_active_clock();
             }
@@ -699,15 +714,41 @@ impl SessionController {
         status
     }
 
-    /// Application exit: no recovery attempt may start from now on, the session is stopped
-    /// with the usual bounded wait, and the notification registration is released.
-    pub fn shutdown(&self) -> SessionStatus {
+    /// First half of application exit, cheap and non-blocking: from now on nothing may start
+    /// (no start, resume or recovery attempt), the supervisor is told to end, and the device
+    /// monitor is asked to stop. Idempotent.
+    pub fn begin_shutdown(&self) {
         self.closing.store(true, Ordering::SeqCst);
-        self.wake.signal();
-        let status = self.stop();
-        // Dropping the monitor unregisters the callback on its own thread.
-        drop(lock(&self.monitor).take());
-        status
+        self.wake.close();
+        if let Some(m) = lock(&self.monitor).as_ref() {
+            m.request_stop();
+        }
+    }
+
+    /// Application exit: disables recovery at once, stops the session with the usual bounded
+    /// wait, then waits a bounded time for the supervisor and the device monitor. Threads that
+    /// have not ended are detached, never terminated, and the report says so.
+    pub fn shutdown(&self) -> ShutdownReport {
+        self.begin_shutdown();
+        let session = self.stop();
+        let wait = self.policy.shutdown_wait;
+        let monitor = lock(&self.monitor)
+            .take()
+            .map_or(ThreadCleanup::Confirmed, |mut m| m.shutdown(wait));
+        let supervisor = lock(&self.supervisor)
+            .take()
+            .map_or(ThreadCleanup::Confirmed, |mut t| {
+                if t.wait_ended(wait) {
+                    ThreadCleanup::Confirmed
+                } else {
+                    ThreadCleanup::Requested
+                }
+            });
+        ShutdownReport {
+            session,
+            monitor,
+            supervisor,
+        }
     }
 
     /// Current state and counters. Also reconciles with the engine, so a worker that ended
@@ -862,7 +903,6 @@ impl SessionController {
             if l.recent_recoveries.len() >= self.policy.storm_limit {
                 c.life = SessionState::Error;
                 c.recovery = None;
-                c.armed = false;
                 c.error = Some(CaptureError::new(
                     ErrorCode::DeviceLost,
                     "automatic recovery paused: the output device keeps changing",
@@ -879,25 +919,21 @@ impl SessionController {
             next_at: Some(now + self.policy.delays[0]),
         });
         c.life = SessionState::Recovering;
-        c.armed = false;
         self.wake.signal();
     }
 
-    /// Ends automatic attempts: the session becomes `error`, resumable by hand. It is armed
-    /// for one new episode only when the last error was device-related and the output later
-    /// resolves again.
+    /// Ends automatic attempts: the session stays in `error` with its logical session and
+    /// selection, and only an explicit Retry (`resume`) starts another capture attempt. Later
+    /// device events update availability but never re-arm an exhausted episode.
     fn exhaust(&self, c: &mut Core) {
         c.recovery = None;
         c.life = SessionState::Error;
-        let err = c.error.get_or_insert_with(|| {
+        c.error.get_or_insert_with(|| {
             CaptureError::new(
                 ErrorCode::DeviceLost,
                 "the output device could not be recovered",
             )
         });
-        c.armed = err.code.is_device_related();
-        c.armed_revision = c.devices_revision;
-        c.armed_ready = false;
     }
 
     /// One supervisor pass. Decides under the lock, does anything blocking outside it.
@@ -920,7 +956,6 @@ impl SessionController {
                                     epoch: c.epoch,
                                     selection: l.selection.clone(),
                                     current: l.endpoint.clone(),
-                                    armed: false,
                                 }
                             }
                             _ => Todo::Nothing,
@@ -929,20 +964,6 @@ impl SessionController {
                             c.probed_revision = c.devices_revision;
                         }
                         todo
-                    }
-                    SessionState::Error
-                        if c.armed && (c.armed_ready || c.devices_revision > c.armed_revision) =>
-                    {
-                        match c.logical.as_ref() {
-                            Some(l) => Todo::Probe {
-                                session: l.id,
-                                epoch: c.epoch,
-                                selection: l.selection.clone(),
-                                current: None,
-                                armed: true,
-                            },
-                            None => Todo::Nothing,
-                        }
                     }
                     SessionState::Recovering => self.plan_attempt(&mut c),
                     _ => Todo::Nothing,
@@ -956,7 +977,6 @@ impl SessionController {
                 epoch,
                 selection,
                 current,
-                armed,
             } => {
                 // Reads Core Audio without opening anything, outside every lock.
                 let resolved = self.probe.resolve(&selection);
@@ -969,17 +989,18 @@ impl SessionController {
                 if !same {
                     return; // the session moved on: this decision is stale
                 }
-                match (armed, c.life, resolved) {
-                    (false, SessionState::Capturing, Ok(out))
-                        if Some(&out.id) != current.as_ref() =>
-                    {
-                        self.begin_episode(&mut c, RecoveryReason::DefaultChanged);
+                if c.life == SessionState::Capturing {
+                    match resolved {
+                        Ok(out) if Some(&out.id) != current.as_ref() => {
+                            self.begin_episode(&mut c, RecoveryReason::DefaultChanged);
+                        }
+                        // The followed default is gone (for example no output left) while
+                        // the opened endpoint has not failed yet: do not wait for WASAPI.
+                        Err(code) if code.is_device_related() => {
+                            self.begin_episode(&mut c, RecoveryReason::DeviceLost);
+                        }
+                        _ => {}
                     }
-                    (true, SessionState::Error, Ok(_)) if c.armed => {
-                        c.armed_ready = false;
-                        self.begin_episode(&mut c, RecoveryReason::DeviceAvailable);
-                    }
-                    _ => {}
                 }
                 drop(c);
                 self.changed.notify_all();
@@ -1074,7 +1095,6 @@ impl SessionController {
                     c.recovery = None;
                     c.error = Some(e);
                     c.settle = Settle::ErrorAfterRecovery;
-                    c.armed = false;
                 }
                 Err(e) if e.code.is_device_related() => {
                     c.error = Some(e);
@@ -1098,7 +1118,6 @@ impl SessionController {
                     c.life = SessionState::Error;
                     c.recovery = None;
                     c.error = Some(e);
-                    c.armed = false;
                 }
             }
         }
@@ -1120,7 +1139,6 @@ impl SessionController {
                     t.saturating_duration_since(Instant::now())
                 }),
             SessionState::Capturing => Duration::from_millis(500),
-            SessionState::Error if c.armed => Duration::from_millis(500),
             _ => Duration::from_secs(5),
         }
     }
@@ -1152,7 +1170,6 @@ impl SessionController {
                     self.begin_episode(c, RecoveryReason::DeviceLost);
                 } else {
                     c.life = SessionState::Error;
-                    c.armed = false;
                     if let Some(l) = c.logical.as_mut() {
                         l.stop_active_clock();
                     }
@@ -1190,9 +1207,6 @@ impl SessionController {
                             ErrorCode::DeviceLost,
                             "the output device could not be recovered",
                         ));
-                        c.armed = self.recovery_enabled;
-                        c.armed_ready = true;
-                        self.wake.signal();
                     }
                 }
                 c.settle = Settle::Idle;
@@ -1228,7 +1242,7 @@ impl SessionController {
             .endpoint
             .as_ref()
             .filter(|_| eng.state == CaptureState::Capturing)
-            .map(|o| o.name.clone());
+            .and_then(|o| o.name.clone());
         let device_monitor = lock(&self.monitor)
             .as_ref()
             .is_some_and(DeviceMonitor::is_active);
@@ -1254,17 +1268,15 @@ impl Drop for SessionController {
     fn drop(&mut self) {
         self.closing.store(true, Ordering::SeqCst);
         self.wake.close();
-        let handle = self
+        let thread = self
             .supervisor
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some(h) = handle
-            && h.thread().id() != std::thread::current().id()
-        {
-            // The supervisor holds no lock while it waits; an attempt in progress is bounded
-            // by the engine timeouts.
-            let _ = h.join();
+        if let Some(mut t) = thread {
+            // Bounded: a supervisor inside a blocking native call is detached, not waited for
+            // forever (and never from its own thread, which `wait_ended` refuses to do).
+            let _ = t.wait_ended(self.policy.shutdown_wait);
         }
     }
 }
@@ -2383,6 +2395,10 @@ mod recovery_tests {
         probe_calls: AtomicUsize,
         /// Milliseconds each probe call takes (the real one reads Core Audio).
         probe_delay_ms: std::sync::atomic::AtomicU64,
+        /// A probe blocks while true (a native call that does not return).
+        probe_gate: AtomicBool,
+        /// The running source never notices that its device went away (no WASAPI failure yet).
+        blind: AtomicBool,
     }
 
     #[derive(Default)]
@@ -2391,6 +2407,8 @@ mod recovery_tests {
         render: HashMap<String, String>,
         /// Active capture (input) endpoints.
         inputs: HashSet<String>,
+        /// Endpoints whose friendly name cannot be read.
+        unnamed: HashSet<String>,
         console: Option<String>,
         comms: Option<String>,
         /// The next N source opens fail with this code.
@@ -2433,8 +2451,8 @@ mod recovery_tests {
             };
             match s.render.get(&id) {
                 Some(name) => Ok(ResolvedOutput {
+                    name: (!s.unnamed.contains(&id)).then(|| name.clone()),
                     id,
-                    name: name.clone(),
                 }),
                 None => Err(match sel {
                     DeviceSelection::Endpoint { .. } => ErrorCode::EndpointUnavailable,
@@ -2486,6 +2504,10 @@ mod recovery_tests {
             let delay = self.0.probe_delay_ms.load(Ordering::SeqCst);
             if delay > 0 {
                 std::thread::sleep(Duration::from_millis(delay));
+            }
+            let gate_until = Instant::now() + Duration::from_secs(10);
+            while self.0.probe_gate.load(Ordering::SeqCst) && Instant::now() < gate_until {
+                std::thread::sleep(Duration::from_millis(2));
             }
             self.0.resolve(selection)
         }
@@ -2557,7 +2579,7 @@ mod recovery_tests {
                 if let Some(code) = self.world.s.lock().unwrap().kill.take() {
                     return Err(CaptureError::new(code, "simulated capture failure"));
                 }
-                if !self.world.is_active(&out.id) {
+                if !self.world.blind.load(Ordering::SeqCst) && !self.world.is_active(&out.id) {
                     return Err(CaptureError::new(
                         ErrorCode::DeviceLost,
                         "simulated device invalidation",
@@ -2609,6 +2631,7 @@ mod recovery_tests {
             deadline: Duration::from_secs(5),
             storm_limit: 100,
             storm_window: Duration::from_secs(60),
+            shutdown_wait: Duration::from_millis(500),
         }
     }
 
@@ -2876,12 +2899,15 @@ mod recovery_tests {
         );
         // No fallback to the device that is still around.
         assert_eq!(h.world.opens(), ["A"]);
-        // A default becomes available again: the session recovers on its own, once.
+        // A default becomes available again: it is shown, but only an explicit Retry resumes.
         h.world.set_console(Some("B"));
         changed(&h);
-        assert!(wait_until(|| capturing_on(&h, "Name B")));
-        let s = h.sc.status();
-        assert_eq!(info(&s).id, 1);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(state(&h), SessionState::Error, "no automatic restart");
+        assert_eq!(h.world.opens(), ["A"]);
+        let r = h.sc.resume().expect("manual retry");
+        assert_eq!(r.state, SessionState::Capturing);
+        assert_eq!(info(&r).id, 1);
         assert_eq!(h.world.opens(), ["A", "B"]);
         h.sc.stop();
     }
@@ -2905,9 +2931,14 @@ mod recovery_tests {
         );
         assert_eq!(h.world.opens(), ["A"], "B was never opened");
         assert_eq!(h.live.load(Ordering::SeqCst), 0);
-        // The same device reconnects.
+        // The same device reconnects after the episode was exhausted: it is not restarted
+        // by itself, the user must press Retry, which resumes the original endpoint.
         h.world.add("A");
         changed(&h);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(state(&h), SessionState::Error, "no automatic restart");
+        assert_eq!(h.world.opens(), ["A"]);
+        h.sc.resume().expect("manual retry");
         assert!(wait_until(|| capturing_on(&h, "Name A")));
         assert_eq!(h.world.opens(), ["A", "A"]);
         assert_eq!(info(&h.sc.status()).id, 1);
@@ -3158,6 +3189,15 @@ mod recovery_tests {
         );
         assert!(s.error.unwrap().detail.contains("keeps changing"));
         assert_eq!(info(&h.sc.status()).recoveries, 2);
+        // A storm-limit failure never restarts by itself, whatever the devices do.
+        let opens = h.world.opens().len();
+        h.world.set_console(Some("A"));
+        for _ in 0..5 {
+            changed(&h);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(state(&h), SessionState::Error);
+        assert_eq!(h.world.opens().len(), opens);
         h.sc.stop();
     }
 
@@ -3187,8 +3227,14 @@ mod recovery_tests {
             1,
             "the old worker still owns the device"
         );
-        // Releasing the driver call lets ownership be verified; recovery then proceeds once.
+        // Releasing the driver call lets ownership be verified. The episode was over, so
+        // nothing restarts by itself: the user retries.
         h.world.stuck.store(false, Ordering::SeqCst);
+        assert!(wait_until(|| h.sc.status().cleanup == Cleanup::Clean));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(state(&h), SessionState::Error);
+        assert_eq!(h.factory_calls.load(Ordering::SeqCst), 1);
+        h.sc.resume().expect("manual retry");
         assert!(wait_until(|| capturing_on(&h, "Name B")));
         assert_eq!(h.max_live.load(Ordering::SeqCst), 1, "never two workers");
         assert_eq!(h.world.opens(), ["A", "B"]);
@@ -3489,7 +3535,7 @@ mod recovery_tests {
         changed(&h);
         assert!(wait_until(|| state(&h) == SessionState::Recovering));
         let s = h.sc.shutdown();
-        assert_eq!(s.state, SessionState::Idle);
+        assert_eq!(s.session.state, SessionState::Idle);
         let calls = h.factory_calls.load(Ordering::SeqCst);
         h.world.fail_opens(0, ErrorCode::EndpointUnavailable);
         changed(&h);
@@ -3502,7 +3548,7 @@ mod recovery_tests {
         assert_eq!(h.live.load(Ordering::SeqCst), 0);
         assert_eq!(
             h.sc.start(DeviceSelection::SystemDefault).unwrap_err().code,
-            ErrorCode::AlreadyRunning,
+            ErrorCode::InvalidState,
             "no new session once the application is closing"
         );
     }
@@ -3516,5 +3562,182 @@ mod recovery_tests {
         drop(h);
         assert_eq!(live.load(Ordering::SeqCst), 0);
         assert_eq!(abandoned_workers(), before, "a clean drop abandons nothing");
+    }
+
+    // ---- exhaustion policy, lost defaults, endpoint identity ----
+
+    #[test]
+    fn device_events_after_exhaustion_update_availability_but_never_restart_or_probe() {
+        let h = rh(two_devices());
+        start_default(&h);
+        h.world.fail_opens(1000, ErrorCode::EndpointUnavailable);
+        h.world.set_console(Some("B"));
+        changed(&h);
+        assert!(wait_until(|| state(&h) == SessionState::Error));
+        std::thread::sleep(Duration::from_millis(150));
+        let (factory, probes) = (
+            h.factory_calls.load(Ordering::SeqCst),
+            h.world.probe_calls.load(Ordering::SeqCst),
+        );
+        let revision = h.sc.status().devices_revision;
+        // The device works again and Windows keeps reporting changes.
+        h.world.fail_opens(0, ErrorCode::EndpointUnavailable);
+        h.world.add("C");
+        for _ in 0..200 {
+            changed(&h);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        let s = h.sc.status();
+        assert_eq!(s.state, SessionState::Error, "still waiting for Retry");
+        assert_eq!(
+            s.devices_revision,
+            revision + 200,
+            "availability keeps updating"
+        );
+        assert_eq!(
+            h.factory_calls.load(Ordering::SeqCst),
+            factory,
+            "no capture attempt"
+        );
+        assert_eq!(
+            h.world.probe_calls.load(Ordering::SeqCst),
+            probes,
+            "no probe loop"
+        );
+        assert_eq!(h.live.load(Ordering::SeqCst), 0);
+        // Explicit Retry resumes the same logical session on the originally selected role.
+        let r = h.sc.resume().expect("manual retry");
+        assert_eq!((r.state, info(&r).id), (SessionState::Capturing, 1));
+        assert_eq!(r.output_name.as_deref(), Some("Name B"));
+        h.sc.stop();
+    }
+
+    #[test]
+    fn a_followed_default_that_disappears_is_recovered_before_wasapi_reports_a_failure() {
+        let h = rh(two_devices());
+        h.world.blind.store(true, Ordering::SeqCst); // the open endpoint raises no error
+        start_default(&h);
+        h.world.set_console(None); // no default output left, A itself is still "active"
+        changed(&h);
+        assert!(wait_until(|| state(&h) == SessionState::Error));
+        let s = h.sc.status();
+        assert_eq!(
+            s.error.as_ref().map(|e| e.code),
+            Some(ErrorCode::NoDefaultDevice)
+        );
+        assert_eq!(
+            h.live.load(Ordering::SeqCst),
+            0,
+            "the old segment was released"
+        );
+        assert_eq!(h.world.opens(), ["A"], "no fallback to another output");
+        // The default returns: no automatic restart, Retry follows the role again.
+        h.world.set_console(Some("B"));
+        changed(&h);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(state(&h), SessionState::Error);
+        h.sc.resume().expect("manual retry");
+        assert!(wait_until(|| capturing_on(&h, "Name B")));
+        assert_eq!(info(&h.sc.status()).id, 1);
+        h.sc.stop();
+    }
+
+    #[test]
+    fn a_failed_friendly_name_read_does_not_hide_the_running_endpoint() {
+        let w = World::with(&["secret-A", "secret-B"], "secret-A", "secret-A");
+        {
+            let mut st = w.s.lock().unwrap();
+            st.unnamed.insert("secret-A".into());
+            st.render.insert("secret-B".into(), "Headset".into());
+        }
+        let h = rh(w);
+        start_default(&h);
+        let s = h.sc.status();
+        assert_eq!(s.state, SessionState::Capturing);
+        assert_eq!(s.output_name, None, "the name is optional display metadata");
+        // The identity is known privately, so a default-role change is still detected.
+        h.world.set_console(Some("secret-B"));
+        changed(&h);
+        assert!(wait_until(|| capturing_on(&h, "Headset")));
+        assert_eq!(h.world.opens(), ["secret-A", "secret-B"]);
+        assert_eq!(info(&h.sc.status()).recoveries, 1);
+        // No endpoint ID or ID-derived text leaks through any diagnostic field.
+        let json = serde_json::to_string(&h.sc.status()).unwrap();
+        assert!(!json.contains("secret-"), "{json}");
+        h.sc.stop();
+    }
+
+    // ---- shutdown contract ----
+
+    #[test]
+    fn shutdown_reports_a_blocked_probe_without_waiting_for_it() {
+        let h = rh(two_devices()); // shutdown_wait: 500 ms
+        start_default(&h);
+        h.world.probe_gate.store(true, Ordering::SeqCst);
+        h.world.set_console(Some("B"));
+        changed(&h);
+        assert!(wait_until(
+            || h.world.probe_calls.load(Ordering::SeqCst) >= 1
+        ));
+        let began = Instant::now();
+        let report = h.sc.shutdown();
+        assert!(began.elapsed() < Duration::from_secs(3), "bounded wait");
+        assert_eq!(report.session.state, SessionState::Idle);
+        assert_eq!(
+            report.supervisor,
+            ThreadCleanup::Requested,
+            "requested, not confirmed"
+        );
+        assert!(!report.is_confirmed());
+        // The native call finally returns: its stale result must not start anything.
+        h.world.probe_gate.store(false, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(h.world.opens(), ["A"]);
+        assert_eq!(h.live.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn shutdown_confirms_a_supervisor_whose_native_call_completes_in_time() {
+        let h = rh(two_devices());
+        start_default(&h);
+        h.world.probe_delay_ms.store(120, Ordering::SeqCst);
+        h.world.set_console(Some("B"));
+        changed(&h);
+        assert!(wait_until(
+            || h.world.probe_calls.load(Ordering::SeqCst) >= 1
+        ));
+        let report = h.sc.shutdown();
+        assert_eq!(report.supervisor, ThreadCleanup::Confirmed);
+        assert!(report.is_confirmed());
+        assert_eq!(h.world.opens(), ["A"], "the late result was discarded");
+    }
+
+    #[test]
+    fn nothing_starts_once_shutdown_has_begun() {
+        let h = rh(two_devices());
+        start_default(&h);
+        h.sc.pause().unwrap();
+        h.sc.begin_shutdown();
+        assert_eq!(h.sc.resume().unwrap_err().code, ErrorCode::InvalidState);
+        assert_eq!(
+            h.sc.start(DeviceSelection::SystemDefault).unwrap_err().code,
+            ErrorCode::InvalidState
+        );
+        assert_eq!(state(&h), SessionState::Paused);
+        assert_eq!(h.world.opens(), ["A"]);
+        let report = h.sc.shutdown();
+        assert!(report.is_confirmed(), "{report:?}");
+    }
+
+    #[test]
+    fn begin_shutdown_stops_recovery_before_the_session_is_stopped() {
+        let h = rh(two_devices());
+        start_default(&h);
+        h.sc.begin_shutdown();
+        h.world.set_console(Some("B"));
+        changed(&h);
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(h.world.opens(), ["A"], "no recovery after shutdown began");
+        assert!(h.sc.shutdown().is_confirmed());
     }
 }

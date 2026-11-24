@@ -22,6 +22,7 @@ use crate::audio_devices::DeviceSelection;
 use crate::loopback::{ErrorCode, ResolvedOutput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 /// Resolves a selection to the render endpoint it would open right now, without opening it.
 /// The real implementation reads Core Audio; tests use a fake device world.
@@ -71,17 +72,141 @@ impl Wake {
     }
 }
 
-/// Keeps the Core Audio notification registration alive. Dropping it unregisters.
+/// How far a requested thread cleanup got. A request is not a confirmation: the owner of a
+/// native resource only reports `Confirmed` once the thread that owns it has really ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadCleanup {
+    /// The thread ended and released everything it owned.
+    Confirmed,
+    /// Stop was requested but the thread has not ended yet (for example a native call that has
+    /// not returned). It keeps ownership of its resources and releases them when it ends; it is
+    /// never force-terminated.
+    Requested,
+    /// The thread ended but the callback registration could not be removed, so the callback
+    /// object was intentionally kept alive (leaked) because the system may still call it.
+    Retained,
+}
+
+/// A thread whose end can be awaited with a bound but never forced. Dropping it detaches the
+/// thread, which then keeps running (and keeps owning whatever it owns) until it finishes.
+pub struct BoundedThread {
+    done: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BoundedThread {
+    pub fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> Option<Self> {
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let signal = Arc::clone(&done);
+        let handle = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                // Set on every exit path, including a panic.
+                struct Ended(Arc<(Mutex<bool>, Condvar)>);
+                impl Drop for Ended {
+                    fn drop(&mut self) {
+                        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                        self.0.1.notify_all();
+                    }
+                }
+                let _ended = Ended(signal);
+                body();
+            })
+            .ok()?;
+        Some(BoundedThread {
+            done,
+            handle: Some(handle),
+        })
+    }
+
+    pub fn unpark(&self) {
+        if let Some(h) = &self.handle {
+            h.thread().unpark();
+        }
+    }
+
+    /// Waits up to `timeout` for the thread to end; `true` means it ended (and is joined).
+    /// Called from the thread itself it never waits and reports `false`.
+    pub fn wait_ended(&mut self, timeout: Duration) -> bool {
+        let Some(handle) = self.handle.as_ref() else {
+            return true;
+        };
+        if handle.thread().id() == std::thread::current().id() {
+            return false;
+        }
+        let ended = {
+            let (flag, cv) = &*self.done;
+            let g = flag.lock().unwrap_or_else(|e| e.into_inner());
+            *cv.wait_timeout_while(g, timeout, |ended| !*ended)
+                .unwrap_or_else(|e| e.into_inner())
+                .0
+        };
+        if ended && let Some(h) = self.handle.take() {
+            let _ = h.join(); // already ended: returns immediately
+        }
+        ended
+    }
+}
+
+/// How long dropping a monitor waits for its thread before detaching it.
+const MONITOR_DROP_WAIT: Duration = Duration::from_secs(2);
+
+/// State shared between a monitor and its thread.
+#[derive(Default)]
+pub struct MonitorShared {
+    pub stop: AtomicBool,
+    pub active: AtomicBool,
+    /// Set by the thread when it ended without being able to remove its callback.
+    retained: AtomicBool,
+}
+
+/// Keeps the Core Audio notification registration alive. The thread that registered the
+/// callback owns it, unregisters it and releases it; the owner of this value only asks it to
+/// stop and waits a bounded time.
 pub struct DeviceMonitor {
-    stop: Arc<AtomicBool>,
-    active: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    shared: Arc<MonitorShared>,
+    thread: Option<BoundedThread>,
 }
 
 impl DeviceMonitor {
+    /// Starts a monitor thread running `body`. `body` returns `false` when it ended without
+    /// removing its callback registration (the callback object must then stay alive).
+    pub fn spawn(body: impl FnOnce(&MonitorShared) -> bool + Send + 'static) -> Self {
+        let shared = Arc::new(MonitorShared::default());
+        let s = Arc::clone(&shared);
+        let thread = BoundedThread::spawn("vozvi-device-monitor", move || {
+            if !body(&s) {
+                s.retained.store(true, Ordering::SeqCst);
+            }
+            s.active.store(false, Ordering::SeqCst);
+        });
+        DeviceMonitor { shared, thread }
+    }
+
     /// Whether the endpoint notification callback is registered.
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::SeqCst)
+        self.shared.active.load(Ordering::SeqCst)
+    }
+
+    /// Asks the thread to stop without waiting. Safe to call repeatedly.
+    pub fn request_stop(&self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = &self.thread {
+            t.unpark();
+        }
+    }
+
+    /// Requests the stop and waits up to `timeout` for the thread to end.
+    pub fn shutdown(&mut self, timeout: Duration) -> ThreadCleanup {
+        self.request_stop();
+        let ended = self.thread.as_mut().is_none_or(|t| t.wait_ended(timeout));
+        if !ended {
+            ThreadCleanup::Requested
+        } else if self.shared.retained.load(Ordering::SeqCst) {
+            ThreadCleanup::Retained
+        } else {
+            ThreadCleanup::Confirmed
+        }
     }
 }
 
@@ -90,40 +215,37 @@ impl DeviceMonitor {
     /// Starts the monitor thread. `on_change` runs on that thread (never inside a callback)
     /// at most once per coalesced burst of notifications.
     pub fn start(on_change: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let active = Arc::new(AtomicBool::new(false));
-        let (s, a) = (Arc::clone(&stop), Arc::clone(&active));
-        let thread = std::thread::Builder::new()
-            .name("vozvi-device-monitor".into())
-            .spawn(move || native::run(&s, &a, &*on_change))
-            .ok();
-        DeviceMonitor {
-            stop,
-            active,
-            thread,
-        }
+        Self::spawn(move |shared| native::run(shared, &*on_change))
     }
 }
 
 #[cfg(not(windows))]
 impl DeviceMonitor {
     pub fn start(_on_change: Arc<dyn Fn() + Send + Sync>) -> Self {
-        DeviceMonitor {
-            stop: Arc::new(AtomicBool::new(false)),
-            active: Arc::new(AtomicBool::new(false)),
-            thread: None,
-        }
+        Self::spawn(|_| true)
     }
 }
 
 impl Drop for DeviceMonitor {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            t.thread().unpark();
-            // The thread unregisters its callback and releases its COM objects before it ends.
-            let _ = t.join();
-        }
+        // Bounded: if the thread is stuck in a native call it is detached and keeps owning
+        // (and later releases) its resources; nothing is released from this thread.
+        let _ = self.shutdown(MONITOR_DROP_WAIT);
+    }
+}
+
+/// Releases `owned` only after the endpoint-notification callback was really unregistered.
+/// The registration API does not manage the callback's reference count, so after a failed
+/// unregister the system may still call it: the objects are then leaked on purpose. Returns
+/// whether it is safe to say the callback is gone.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn release_after_unregister<E, T>(unregistered: Result<(), E>, owned: T) -> bool {
+    if unregistered.is_ok() {
+        drop(owned);
+        true
+    } else {
+        std::mem::forget(owned);
+        false
     }
 }
 
@@ -131,7 +253,7 @@ impl Drop for DeviceMonitor {
 mod native {
     use super::*;
     use crate::audio_devices::native::{ComGuard, endpoint_id, friendly_name, resolve_device};
-    use crate::loopback::resolve_error_code;
+    use crate::loopback::{identify_output, resolve_error_code};
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
     use windows::Win32::Foundation::PROPERTYKEY;
@@ -193,19 +315,19 @@ mod native {
         }
     }
 
-    pub(super) fn run(
-        stop: &AtomicBool,
-        active: &AtomicBool,
-        on_change: &(dyn Fn() + Send + Sync),
-    ) {
-        let Ok(_com) = ComGuard::init() else { return };
-        // Declared after `_com`, so these are released first, still inside COM.
+    /// Runs on the monitor thread, which owns COM, the enumerator and the callback. Returns
+    /// `false` when the callback could not be unregistered and was therefore kept alive.
+    pub(super) fn run(shared: &MonitorShared, on_change: &(dyn Fn() + Send + Sync)) -> bool {
+        let (stop, active) = (&shared.stop, &shared.active);
+        let Ok(com) = ComGuard::init() else {
+            return true;
+        };
         // SAFETY: COM is initialized on this thread; every interface below is created, used and
         // dropped on it.
         let enumerator: IMMDeviceEnumerator =
             match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
                 Ok(e) => e,
-                Err(_) => return,
+                Err(_) => return true,
             };
         let pending = Arc::new(AtomicBool::new(false));
         let client: IMMNotificationClient = Callback {
@@ -217,7 +339,7 @@ mod native {
         // matching unregister below.
         // SAFETY: valid enumerator and client.
         if unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }.is_err() {
-            return;
+            return true;
         }
         active.store(true, Ordering::SeqCst);
         while !stop.load(Ordering::SeqCst) {
@@ -229,7 +351,10 @@ mod native {
         active.store(false, Ordering::SeqCst);
         // Never called from inside a callback (that could deadlock); here we are on our own thread.
         // SAFETY: same enumerator and client that were registered.
-        let _ = unsafe { enumerator.UnregisterEndpointNotificationCallback(&client) };
+        let unregistered = unsafe { enumerator.UnregisterEndpointNotificationCallback(&client) };
+        // On failure the system may still hold the callback: keep it, the enumerator and COM
+        // alive instead of releasing objects that can still be called.
+        release_after_unregister(unregistered, (client, enumerator, com))
     }
 
     /// Reads the real Core Audio state.
@@ -244,9 +369,7 @@ mod native {
                     .map_err(|_| ErrorCode::StartFailed)?;
             let device =
                 resolve_device(&enumerator, selection).map_err(|e| resolve_error_code(&e))?;
-            let id = endpoint_id(&device).map_err(|_| ErrorCode::StartFailed)?;
-            let name = friendly_name(&device).unwrap_or_else(|_| id.clone());
-            Ok(ResolvedOutput { id, name })
+            identify_output(endpoint_id(&device), friendly_name(&device)).map_err(|e| e.code)
         }
     }
 }
@@ -299,6 +422,143 @@ mod tests {
         assert!(!t.join().unwrap());
         assert!(began.elapsed() < Duration::from_secs(2));
         assert!(!w.wait(Duration::from_millis(1)), "stays closed");
+    }
+
+    use std::sync::atomic::AtomicUsize;
+
+    /// Counts how many times it was dropped.
+    struct Tracked(Arc<AtomicUsize>);
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            if cond() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
+
+    #[test]
+    fn a_cooperative_monitor_thread_is_confirmed_promptly() {
+        let mut m = DeviceMonitor::spawn(|shared| {
+            shared.active.store(true, Ordering::SeqCst);
+            while !shared.stop.load(Ordering::SeqCst) {
+                std::thread::park_timeout(Duration::from_secs(5));
+            }
+            true
+        });
+        assert!(wait_for(|| m.is_active()));
+        let began = Instant::now();
+        assert_eq!(m.shutdown(Duration::from_secs(2)), ThreadCleanup::Confirmed);
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "unparked, not timed out"
+        );
+        assert!(!m.is_active());
+    }
+
+    #[test]
+    fn a_monitor_that_ignores_stop_is_only_requested_and_keeps_owning_its_resources() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(AtomicBool::new(false));
+        let (d, r) = (Arc::clone(&drops), Arc::clone(&release));
+        let mut m = DeviceMonitor::spawn(move |_| {
+            let owned = Tracked(d); // stands for the COM objects of a blocked native call
+            while !r.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            drop(owned);
+            true
+        });
+        let began = Instant::now();
+        assert_eq!(
+            m.shutdown(Duration::from_millis(60)),
+            ThreadCleanup::Requested
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "the wait is bounded"
+        );
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "nothing was released from outside"
+        );
+        // The delayed completion arrives: ownership is released by its own thread only.
+        release.store(true, Ordering::SeqCst);
+        assert_eq!(m.shutdown(Duration::from_secs(2)), ThreadCleanup::Confirmed);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failed_unregister_keeps_the_callback_alive_and_is_reported() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let d = Arc::clone(&drops);
+        let mut m =
+            DeviceMonitor::spawn(move |_| release_after_unregister(Err::<(), ()>(()), Tracked(d)));
+        assert_eq!(m.shutdown(Duration::from_secs(2)), ThreadCleanup::Retained);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "the callback object is never released"
+        );
+    }
+
+    #[test]
+    fn a_successful_unregister_releases_the_callback() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        assert!(release_after_unregister(
+            Ok::<(), ()>(()),
+            Tracked(Arc::clone(&drops))
+        ));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn dropping_a_monitor_never_waits_forever_for_a_stuck_thread() {
+        let release = Arc::new(AtomicBool::new(false));
+        let r = Arc::clone(&release);
+        let m = DeviceMonitor::spawn(move |_| {
+            while !r.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            true
+        });
+        let t = std::thread::spawn(move || drop(m));
+        // MONITOR_DROP_WAIT is two seconds: the drop returns by itself, the thread lives on.
+        assert!(wait_for(|| t.is_finished()));
+        release.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_panicking_thread_still_counts_as_ended() {
+        let mut t = BoundedThread::spawn("test-panic", || panic!("expected test panic")).unwrap();
+        assert!(t.wait_ended(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn a_thread_never_waits_for_itself() {
+        let slot: Arc<Mutex<Option<BoundedThread>>> = Arc::new(Mutex::new(None));
+        let result = Arc::new(Mutex::new(None));
+        let (s2, r2) = (Arc::clone(&slot), Arc::clone(&result));
+        let t = BoundedThread::spawn("test-self", move || {
+            while s2.lock().unwrap().is_none() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let mut me = s2.lock().unwrap().take().unwrap();
+            *r2.lock().unwrap() = Some(me.wait_ended(Duration::from_secs(5)));
+        })
+        .unwrap();
+        *slot.lock().unwrap() = Some(t);
+        assert!(wait_for(|| result.lock().unwrap().is_some()));
+        assert_eq!(*result.lock().unwrap(), Some(false));
     }
 
     /// Real Windows: the monitor registers, stays active, and unregisters cleanly when

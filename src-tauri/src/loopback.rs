@@ -186,7 +186,26 @@ pub(crate) fn resolve_error_code(e: &crate::audio_devices::ResolveError) -> Erro
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedOutput {
     pub id: String,
-    pub name: String,
+    /// Optional display metadata: a failed or blank friendly-name read never affects identity.
+    pub name: Option<String>,
+}
+
+/// Builds the identity of an opened endpoint from the two separate reads. The ID is required
+/// (the segment identity and the default-role comparison depend on it), so a failed ID read
+/// fails safely instead of opening a device nobody can recognise later. The friendly name is
+/// display metadata only: a failed or blank read becomes `None`, never the raw ID.
+pub(crate) fn identify_output<E>(
+    id: Result<String, E>,
+    name: Result<String, E>,
+) -> Result<ResolvedOutput, CaptureError> {
+    let id = id.ok().filter(|id| !id.is_empty()).ok_or_else(|| {
+        CaptureError::new(
+            ErrorCode::StartFailed,
+            "the identity of the output endpoint could not be determined",
+        )
+    })?;
+    let name = name.ok().filter(|n| !n.trim().is_empty());
+    Ok(ResolvedOutput { id, name })
 }
 
 /// Recoverable capture error. `detail` is English, developer-facing and holds no audio or device IDs.
@@ -967,8 +986,8 @@ impl CaptureSource for UnsupportedSource {
 #[cfg(windows)]
 mod wasapi {
     use super::{
-        CaptureError, CaptureSource, ErrorCode, Packet, ResolvedOutput, SourceEvents,
-        classify_hresult, resolve_error_code,
+        CaptureError, CaptureSource, ErrorCode, Packet, SourceEvents, classify_hresult,
+        identify_output, resolve_error_code,
     };
     use crate::audio_devices::DeviceSelection;
     use crate::audio_devices::native::{
@@ -1105,9 +1124,10 @@ mod wasapi {
             // Never falls back to a different device.
             let device = resolve_device(&enumerator, selection).map_err(resolve_error)?;
             // Tell the controller which endpoint this segment really opened (kept private).
-            if let (Ok(id), Ok(name)) = (endpoint_id(&device), friendly_name(&device)) {
-                events.resolved(ResolvedOutput { id, name });
-            }
+            events.resolved(identify_output(
+                endpoint_id(&device),
+                friendly_name(&device),
+            )?);
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(start_error)?;
 
             let mix = client.GetMixFormat().map_err(start_error)?;
@@ -1235,6 +1255,36 @@ mod wasapi {
 }
 #[cfg(test)]
 pub(crate) mod tests {
+    // ---- endpoint identity ----
+
+    #[test]
+    fn identity_needs_only_the_endpoint_id_and_keeps_a_valid_name() {
+        let out = super::identify_output::<()>(Ok("id-1".into()), Ok("Speakers".into())).unwrap();
+        assert_eq!(
+            (out.id.as_str(), out.name.as_deref()),
+            ("id-1", Some("Speakers"))
+        );
+    }
+
+    #[test]
+    fn a_failed_or_blank_name_read_leaves_the_identity_intact_and_never_falls_back_to_the_id() {
+        for name in [Err(()), Ok(String::new()), Ok("   ".into())] {
+            let out = super::identify_output(Ok("id-1".into()), name).unwrap();
+            assert_eq!(out.id, "id-1");
+            assert_eq!(out.name, None, "the raw ID is never used as a display name");
+        }
+    }
+
+    #[test]
+    fn a_failed_id_read_fails_safely_instead_of_opening_an_unidentified_endpoint() {
+        for id in [Err(()), Ok(String::new())] {
+            let e = super::identify_output(id, Ok("Speakers".into())).unwrap_err();
+            assert_eq!(e.code, ErrorCode::StartFailed);
+            assert!(!e.code.is_device_related(), "not retried automatically");
+            assert!(!e.detail.contains("Speakers"));
+        }
+    }
+
     use super::*;
     use crate::pipeline::format::SampleKind;
     use std::f32::consts::PI;

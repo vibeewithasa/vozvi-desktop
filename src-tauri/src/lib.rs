@@ -114,9 +114,12 @@ pub fn run() {
             // callback) tells the session controller and the frontend that something changed;
             // it never starts or stops audio by itself.
             let handle = app.handle().clone();
-            let controller = Capture::clone(&for_monitor);
+            // Weak: the controller owns the monitor, so a strong reference here would be a cycle.
+            let controller = Capture::downgrade(&for_monitor);
             let monitor = device_events::DeviceMonitor::start(std::sync::Arc::new(move || {
-                controller.notify_device_change();
+                if let Some(controller) = controller.upgrade() {
+                    controller.notify_device_change();
+                }
                 let _ = handle.emit("devices-changed", ());
             }));
             for_monitor.attach_monitor(monitor);
@@ -135,10 +138,21 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            // Never leave a capture worker behind when the app closes.
-            if let tauri::RunEvent::Exit = event {
-                use tauri::Manager;
-                app.state::<Capture>().shutdown();
+            // Never leave a capture worker behind when the app closes. Recovery is disabled
+            // as soon as exit is requested; the bounded cleanup runs at exit.
+            use tauri::Manager;
+            match event {
+                tauri::RunEvent::ExitRequested { .. } => app.state::<Capture>().begin_shutdown(),
+                tauri::RunEvent::Exit => {
+                    let report = app.state::<Capture>().shutdown();
+                    if !report.is_confirmed() {
+                        eprintln!(
+                            "vozvi: shutdown not fully confirmed (audio cleanup {:?}, monitor {:?}, supervisor {:?})",
+                            report.session.cleanup, report.monitor, report.supervisor
+                        );
+                    }
+                }
+                _ => {}
             }
         });
 }

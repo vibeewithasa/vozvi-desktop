@@ -19,7 +19,7 @@ The remote backend lives in the sibling repository [vozvi-api](https://github.co
 | Audio pipeline (F1-03) | Native decode, mono downmix, 16 kHz streaming resampling (rubato), 20 ms chunks and a bounded 3 s drop-oldest queue feeding a diagnostic consumer; see [AUDIO_PIPELINE.md](AUDIO_PIPELINE.md). No STT |
 | Capture session lifecycle (F1-04) | A native `SessionController` (idle, starting, capturing, pausing, paused, resuming, stopping, error) above the loopback segment engine: pause releases the native capture and discards queued audio, resume starts a new segment on the originally selected output with a discontinuity marker, stop ends the session; see [CAPTURE_LIFECYCLE.md](CAPTURE_LIFECYCLE.md) |
 | Device recovery (F1-05) | A Core Audio endpoint-notification monitor (callbacks only set a flag) wakes a session supervisor that follows a default-role selection while capturing and recovers a lost output with bounded attempts; the resolved endpoint ID stays native and the output-only contract is enforced natively; see [DEVICE_RECOVERY.md](DEVICE_RECOVERY.md) |
-| Tests | Vitest (72 tests: localization, device picker, capture panel) and Rust unit tests (172, plus four ignored real-Windows tests) |
+| Tests | Vitest (79 tests: localization, device picker, capture panel) and Rust unit tests (189, plus four ignored real-Windows tests) |
 | CI | GitHub Actions on a Windows runner (`.github/workflows/ci.yml`) |
 
 Source layout:
