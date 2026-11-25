@@ -62,7 +62,7 @@ recovering --pause--> pausing --verified--> paused        recovering --stop--> s
 
 Policy (`RecoveryPolicy::default()`; tests use shorter delays):
 
-- **Attempts:** at most **3** per episode: the first immediately, the second after **1 s**, the third after **3 s**.
+- **Attempts:** at most **3** per episode: the first immediately, the second **3 s** after the first failed, the third **7 s** after the second (10 s after the loss). The first schedule (0, 1 s, 3 s) gave up after 4 s and missed a USB endpoint that was plugged back in after about 5 s (F1-06 hardware finding).
 - **Deadline:** no new attempt starts later than **20 s** after the episode began. An attempt already running is bounded by the engine timeouts (start 10 s, stop 3 s), so an episode can overrun the deadline by that much. If a driver call blocks, shutdown is reported incomplete and **no replacement worker is started**; a strict overall deadline cannot be promised in that case.
 - **Order inside an attempt:** stop and release the old segment, verify it, only then start the new one.
 - **Storm guard:** at most **4** successful recoveries within **60 s**; beyond that the session goes to `error` with a "keeps changing" message and stops following the device.

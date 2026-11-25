@@ -113,8 +113,9 @@ pub struct RecoveryStatus {
 
 /// Retry limits for automatic recovery.
 ///
-/// Defaults: three attempts per episode, the first immediately, the second after 1 s and the
-/// third after 3 s; no new attempt starts later than 20 s after the episode began; at most
+/// Defaults: three attempts per episode, the first immediately, the second 3 s after the first
+/// failed and the third 7 s after the second (10 s after the loss: a USB endpoint takes several
+/// seconds to register again); no new attempt starts later than 20 s after the episode began; at most
 /// four recoveries within 60 s (a device that keeps flapping stops being followed). An
 /// attempt that is already running is bounded by the engine timeouts (start 10 s, stop 3 s),
 /// so an episode can overrun the deadline by that much; if a driver blocks, shutdown is
@@ -139,8 +140,8 @@ impl Default for RecoveryPolicy {
             max_attempts: 3,
             delays: [
                 Duration::ZERO,
-                Duration::from_secs(1),
                 Duration::from_secs(3),
+                Duration::from_secs(7),
             ],
             deadline: Duration::from_secs(20),
             storm_limit: 4,
@@ -3021,6 +3022,24 @@ mod recovery_tests {
             "the transient errors are cleared by success"
         );
         h.sc.stop();
+    }
+
+    /// Hardware finding (F1-06): a USB endpoint that was unplugged for about 5 s had not been
+    /// retried yet because all three attempts fit in 4 s. The default schedule must reach well
+    /// past the time a USB device needs to register again, and stay bounded by the deadline.
+    #[test]
+    fn the_default_schedule_outlasts_a_usb_reconnect_and_stays_bounded() {
+        let p = RecoveryPolicy::default();
+        let mut at = Duration::ZERO;
+        for i in 1..p.max_attempts as usize {
+            at += p.delays[i.min(p.delays.len() - 1)];
+        }
+        assert!(
+            at >= Duration::from_secs(8),
+            "last attempt starts {at:?} after the loss"
+        );
+        assert!(at < p.deadline, "every attempt starts before the deadline");
+        assert_eq!(p.max_attempts, 3, "still a bounded number of attempts");
     }
 
     #[test]
