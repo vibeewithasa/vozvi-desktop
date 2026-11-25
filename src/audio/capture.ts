@@ -63,6 +63,9 @@ export type CaptureStats = {
   discontinuities: number;
   /** Peak 0..1 since the previous status read, or null when unavailable. */
   level: number | null;
+  /** Diagnostic peaks before the downmix and of the 16 kHz output (same rule as `level`). */
+  rawLevel?: number | null;
+  outLevel?: number | null;
 };
 
 export type CaptureError = { code: CaptureErrorCode; detail: string };

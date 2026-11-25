@@ -58,6 +58,15 @@ pub struct PipelineCounters {
     pub resampler_latency_ms: f32,
 }
 
+/// Peak magnitudes (scalars only, never samples) seen at two pipeline stages since the last
+/// `take_stage_peaks`: the decoded source samples before the downmix, and the 16 kHz output.
+/// Diagnostic only: they help tell where a level difference arises.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StagePeaks {
+    pub raw: f32,
+    pub out: f32,
+}
+
 pub struct Pipeline {
     format: SourceFormat,
     mixer: Downmixer,
@@ -73,6 +82,7 @@ pub struct Pipeline {
     next_start_sample: u64,
     pending_discontinuity: bool,
     counters: PipelineCounters,
+    stage_peaks: StagePeaks,
 }
 
 #[derive(Debug)]
@@ -137,6 +147,7 @@ impl Pipeline {
             next_start_sample: 0,
             pending_discontinuity: after_gap,
             counters,
+            stage_peaks: StagePeaks::default(),
             format,
         })
     }
@@ -177,6 +188,8 @@ impl Pipeline {
                     &mut self.decoded,
                 );
                 self.counters.sanitized_samples += bad as u64;
+                let raw = self.decoded.iter().fold(0.0_f32, |p, s| p.max(s.abs()));
+                self.stage_peaks.raw = self.stage_peaks.raw.max(raw);
                 self.mixer.mix(&self.decoded, &mut self.mono);
             }
             peak = self.mono.iter().fold(peak, |p, s| p.max(s.abs()));
@@ -184,6 +197,8 @@ impl Pipeline {
             self.resampled.clear();
             self.resampler.process(&self.mono, &mut self.resampled);
             self.counters.output_samples += self.resampled.len() as u64;
+            let out = self.resampled.iter().fold(0.0_f32, |p, s| p.max(s.abs()));
+            self.stage_peaks.out = self.stage_peaks.out.max(out);
             self.accumulator.extend_from_slice(&self.resampled);
             self.emit_chunks();
             done += n;
@@ -217,6 +232,11 @@ impl Pipeline {
     pub fn counters(&self) -> PipelineCounters {
         self.counters
     }
+
+    /// Stage peaks since the previous call; resets them.
+    pub fn take_stage_peaks(&mut self) -> StagePeaks {
+        std::mem::take(&mut self.stage_peaks)
+    }
 }
 
 #[cfg(test)]
@@ -248,6 +268,26 @@ mod tests {
 
     fn drain(q: &ChunkQueue) -> Vec<AudioChunk> {
         std::iter::from_fn(|| q.pop()).collect()
+    }
+
+    #[test]
+    fn stage_peaks_separate_the_raw_downmixed_and_output_levels() {
+        // Left 0.8, right 0.4 (constant): raw peak 0.8, mono mean 0.6, output settles near 0.6.
+        let q = Arc::new(ChunkQueue::new(1000));
+        let mut p = Pipeline::new(float_stereo(48_000), 1, q).unwrap();
+        let data: Vec<u8> = (0..4_800)
+            .flat_map(|_| [0.8_f32.to_le_bytes(), 0.4_f32.to_le_bytes()].concat())
+            .collect();
+        let mono = p.push_packet(&data, 4_800, 0);
+        let stage = p.take_stage_peaks();
+        assert!((stage.raw - 0.8).abs() < 1e-6, "{stage:?}");
+        assert!((mono - 0.6).abs() < 1e-6, "{mono}");
+        assert!(stage.out > 0.55 && stage.out < 0.7, "{stage:?}");
+        assert_eq!(
+            p.take_stage_peaks(),
+            StagePeaks::default(),
+            "reset after reading"
+        );
     }
 
     #[test]
