@@ -35,7 +35,7 @@ The same order is used by the speech model, the voice model (Silero), the Settin
 1. The folder of the model chosen in Settings (an explicitly chosen file is used as given).
 2. `VOZVI_MODELS_DIR`, when it is an absolute path.
 3. `models` beside the program: the portable layout, and what `dist-local` uses.
-4. `%LOCALAPPDATA%\com.vozvi.desktop\models`: a per-user folder for future installers.
+4. `%LOCALAPPDATA%\com.vozvi.desktop\models`: a per-user folder.
 5. The program's own folder (the layout before the shared folder existed).
 
 With no model chosen, a graphics build tries `ggml-large-v3-q5_0.bin`, `ggml-large-v3-turbo-q5_0.bin`, then `ggml-base.bin`; a CPU build uses `ggml-base.bin`. A missing model produces a message that names the folder to use. **Models are never downloaded by the application or by the scripts.** `scripts\dev\models.json` lists the expected files and SHA-256 values.

@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a reproducible Vozvi Desktop issue with synthetic data.
+body:
+  - type: markdown
+    attributes:
+      value: Use private vulnerability reporting for security concerns. Keep credentials, recordings, transcripts, private paths and documents out of this issue.
+  - type: input
+    id: environment
+    attributes:
+      label: Commit, Windows version and build variant
+      placeholder: Git commit, Windows build, CPU or Vulkan
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: For audio issues include the endpoint type, capture state and relevant device changes.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+    validations:
+      required: true
