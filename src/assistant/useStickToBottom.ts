@@ -7,7 +7,7 @@ export const NEAR_END_PX = 48;
  * Chat scrolling. While the reader is at the end the view follows new text; once they scroll up it
  * stays where they are, however much arrives, and offers a way back. `content` must change
  * whenever the content does (text arrived, an exchange was added); `count` is the number of
- * exchanges, whose growth while the reader is away is reported as unseen; 
+ * exchanges, whose growth while the reader is away is reported as unseen;
  */
 export function useStickToBottom(content: unknown, count: number) {
   const scroller = useRef<HTMLDivElement | null>(null);

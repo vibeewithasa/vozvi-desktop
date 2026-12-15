@@ -99,4 +99,3 @@ These measurements cover synthetic playback and a loopback mock. Real calls, oth
 | B | Chat Completions transport, streaming, cancellation, quota and request content, verified against the mock. |
 | C | Verification with a real authorized provider awaits credentials and authorization. |
 | D | No requested MVP capability was omitted from the implementation. |
-
