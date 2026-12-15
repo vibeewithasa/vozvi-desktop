@@ -13,6 +13,8 @@ import {
   type CaptureStatus,
   type RecoveryReason,
 } from "./capture";
+import { Activity } from "../ui";
+import { LevelWave, appendLevel } from "./levelWave";
 import type { DeviceSelection } from "./outputDevices";
 
 const POLL_MS = 500;
@@ -20,6 +22,7 @@ const POLL_MS = 500;
 type Action = "start" | "pause" | "resume" | "stop";
 
 const ERROR_TEXT: Record<CaptureErrorCode, MessageKey> = {
+  speechModel: "localCaptureModelError",
   alreadyRunning: "captureErrorAlready",
   noDefaultDevice: "captureErrorNoDefault",
   endpointUnavailable: "captureErrorEndpoint",
@@ -65,6 +68,18 @@ const seconds = (ms: number) => Math.round(ms / 1000);
 
 type Props = {
   selection: DeviceSelection;
+  assist?: boolean;
+  startDisabled?: boolean;
+  /** Starting would discard a finished conversation that is still being read; ask first. */
+  replacesConversation?: boolean;
+  /** Headline while idle, in assist mode. */
+  title?: MessageKey;
+  /** Set while no AI service is ready: connecting becomes the main action and starting only transcribes. */
+  connect?: () => void;
+  /** Called when the person presses Start, before anything is requested: that press authorizes what Home showed. */
+  onStart?: () => void;
+  /** What starting authorizes, said next to the button that does it. */
+  startNote?: MessageKey;
   /**
    * Called with `true` while a capture session exists (including paused) or a request is in
    * flight, so the output device cannot be changed under it.
@@ -77,11 +92,14 @@ type Props = {
  * session controller is the only authority: this panel shows its state and never decides
  * on its own that audio is, or is no longer, being captured. Shows counters only.
  */
-export function CapturePanel({ selection, onActiveChange }: Props) {
+export function CapturePanel({ selection, onActiveChange, assist = false, startDisabled = false, replacesConversation = false, title = "homeHeadline", connect, onStart, startNote }: Props) {
   const { t } = useLocale();
   const [status, setStatus] = useState<CaptureStatus | null>(null);
   const [error, setError] = useState<CaptureErrorCode | null>(null);
   const [pending, setPending] = useState<Action | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  /** Recent peaks reported by the native session, for the level line. Empty unless audio is captured. */
+  const [levels, setLevels] = useState<number[]>([]);
   /**
    * The native state is unknown until the first status arrives, and again whenever a status
    * request fails. While unknown the panel never assumes the controller is idle.
@@ -89,6 +107,8 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
   const [unknown, setUnknown] = useState(true);
   /** Bumped by every user action: errors of superseded requests are ignored. */
   const seq = useRef(0);
+  const actions = useRef<HTMLDivElement>(null);
+  const actionHadFocus = useRef(false);
   /** Revision of the newest native status applied; older ones are discarded. */
   const lastRevision = useRef(0);
   /** At most one status poll is in flight at a time. */
@@ -102,6 +122,7 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
   const accept = useCallback((next: CaptureStatus) => {
     if (next.revision <= lastRevision.current) return;
     lastRevision.current = next.revision;
+    setLevels((previous) => (next.state === "capturing" ? appendLevel(previous, next.stats?.level) : []));
     setStatus(next);
     setUnknown(false);
   }, []);
@@ -151,15 +172,25 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
     };
   }, [reconciling, accept]);
 
+  // An action that is not shown in the new state (Pause after Start, Start after Stop) takes its focus with it:
+  // hand the focus to the action that replaced it, so keyboard users do not land on the page body.
+  useEffect(() => {
+    const node = actions.current;
+    if (!node || !actionHadFocus.current || node.contains(document.activeElement)) return;
+    const next = [...node.querySelectorAll("button")].find((button) => !button.disabled && button.offsetParent !== null);
+    next?.focus();
+  }, [native]);
+
   const run = async (action: Action) => {
     const mine = ++seq.current;
     setPending(action);
     setError(null);
     setRecoveredNote(false);
+    if (action === "start") onStart?.();
     try {
       const next =
         action === "start"
-          ? await startCapture(selection)
+          ? await startCapture(selection, assist)
           : action === "pause"
             ? await pauseCapture()
             : action === "resume"
@@ -185,7 +216,7 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
   const recoverable =
     native === "error" && status?.cleanup === "clean" && status.error?.code !== "shutdownIncomplete";
   // Start needs a confirmed idle: a failed or missing status never counts as idle.
-  const canStart = !busy && !unknown && native === "idle";
+  const canStart = !busy && !unknown && !startDisabled && native === "idle";
   const canPause = !busy && !unknown && (native === "capturing" || native === "recovering");
   const canResume = !busy && !unknown && (native === "paused" || recoverable);
   // Stop is always available once anything is happening, even while another request is
@@ -194,6 +225,14 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
   const canStop =
     pending !== "stop" && native !== "stopping" && (active || unknown || pending !== null);
 
+  // Preparing is shown from the press until the native controller says it is capturing: the model may be loading.
+  const starting = pending === "start" || native === "starting";
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!starting) return;
+    const timer = setTimeout(() => setSlow(true), 1200);
+    return () => { clearTimeout(timer); setSlow(false); };
+  }, [starting]);
   const stateText: MessageKey = transitional
     ? STATE_TEXT[native]
     : pending
@@ -207,13 +246,18 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
   const stats = status?.stats;
   const format = status?.format;
   const pipeline = status?.pipeline;
+  const Diagnostics = assist ? "details" : "div";
 
   return (
     <section aria-labelledby="capture-heading" className="capture">
-      <h2 id="capture-heading">{t("captureHeading")}</h2>
-      <p>{t("captureNotice")}</p>
+      <h2 id="capture-heading" className={assist && !active ? "display" : undefined}>
+        {t(assist ? (active ? "localAssistance" : title) : "captureHeading")}
+      </h2>
+      <LevelWave levels={levels} live={native === "capturing"} />
+      <p className="lead">{t(assist ? "localCaptureNotice" : "captureNotice")}</p>
 
-      <p role="status">{t(stateText)}</p>
+      <p role="status" data-state={starting ? "starting" : native}>{starting && <Activity />}{t(stateText)}</p>
+      {starting && slow && <p className="field-note">{t("captureStartingDetail")}</p>}
       {status && status.cleanup !== "clean" && <p>{t("captureCleanupPending")}</p>}
       {alertCode && <p role="alert">{t(ERROR_TEXT[alertCode])}</p>}
       {native === "paused" && status?.error && <p>{t("captureResumeFailed")}</p>}
@@ -239,22 +283,40 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
         </p>
       )}
 
-      <div className="capture-actions">
-        <button type="button" onClick={() => void run("start")} disabled={!canStart}>
-          {t("captureStart")}
+      {confirming && canStart && (
+        <div className="confirm-start" role="alertdialog" aria-label={t("chatStartReplaces")}
+          onKeyDown={(event) => { if (event.key === "Escape") setConfirming(false); }}>
+          <p>{t("chatStartReplaces")}</p>
+          {/* Keeping the conversation is the safe default: Enter on a stray focus must not wipe it. */}
+          <button type="button" autoFocus onClick={() => setConfirming(false)}>{t("chatStartKeep")}</button>
+          <button type="button" className="danger" onClick={() => { setConfirming(false); void run("start"); }}>
+            {t("chatStartConfirm")}
+          </button>
+        </div>
+      )}
+      <div className="capture-actions" ref={actions} onFocus={() => { actionHadFocus.current = true; }}
+        onBlur={(event) => { if (event.relatedTarget) actionHadFocus.current = false; }}>
+        {assist && connect && native === "idle" && (
+          <button type="button" disabled={busy} onClick={connect}>{t("homeConnectAi")}</button>
+        )}
+        <button type="button" onClick={() => (replacesConversation ? setConfirming(true) : void run("start"))} disabled={!canStart} aria-busy={starting}>
+          {starting ? t("captureStateStarting") : t(assist ? (connect ? "localStartTranscript" : "localStart") : "captureStart")}
         </button>
         <button type="button" onClick={() => void run("pause")} disabled={!canPause}>
-          {t("capturePause")}
+          {t(assist ? "localPause" : "capturePause")}
         </button>
         <button type="button" onClick={() => void run("resume")} disabled={!canResume}>
-          {t(native === "error" ? "captureRetry" : "captureResume")}
+          {t(native === "error" ? "captureRetry" : assist ? "localResumeCapture" : "captureResume")}
         </button>
-        <button type="button" onClick={() => void run("stop")} disabled={!canStop}>
-          {t("captureStop")}
+        <button type="button" className={assist ? "danger" : undefined} onClick={() => void run("stop")} disabled={!canStop}>
+          {t(assist ? (starting ? "captureCancelStart" : "localFinish") : "captureStop")}
         </button>
       </div>
+      {assist && startNote && native === "idle" && !starting && <p className="field-note">{t(startNote)}</p>}
 
       {session && (
+        <Diagnostics>
+          {assist && <summary>{t("localAudioDetails")}</summary>}
         <ul className="capture-stats">
           <li>{t("sessionInfo", { session: session.id, segment: session.segment })}</li>
           <li>{t("sessionCounts", { pauses: session.pauses, resumes: session.resumes })}</li>
@@ -277,7 +339,6 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
             })}
           </li>
         </ul>
-      )}
 
       {native === "capturing" && stats && format && (
         <ul className="capture-stats">
@@ -308,7 +369,9 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
               </li>
               <li>{t("pipelineDropped", { count: pipeline.chunksDropped })}</li>
               <li>
-                {t(pipeline.consumerActive ? "pipelineConsumerActive" : "pipelineConsumerWaiting")}
+                {t(assist
+                  ? pipeline.consumerActive ? "localSpeechEngineActive" : "localSpeechEngineWaiting"
+                  : pipeline.consumerActive ? "pipelineConsumerActive" : "pipelineConsumerWaiting")}
               </li>
               <li>{t("pipelineResets", { count: pipeline.resets })}</li>
               <li>
@@ -329,6 +392,8 @@ export function CapturePanel({ selection, onActiveChange }: Props) {
             )}
           </li>
         </ul>
+      )}
+        </Diagnostics>
       )}
     </section>
   );

@@ -23,7 +23,7 @@ use crate::pipeline::consumer::{ChunkConsumer, ConsumerRunner, DiscardConsumer, 
 use crate::pipeline::format::SourceFormat;
 use crate::pipeline::queue::ChunkQueue;
 use crate::pipeline::{
-    FLAG_DISCONTINUITY, FLAG_SILENT, Pipeline, PipelineCounters, QUEUE_CAPACITY_CHUNKS,
+    FLAG_DISCONTINUITY, FLAG_SILENT, Pipeline, PipelineCounters, QUEUE_CAPACITY_CHUNKS, StagePeaks,
 };
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -72,12 +72,18 @@ pub struct CaptureStats {
     /// Peak level (0.0..=1.0) of the mono mix since the previous status read; `None` until
     /// a packet has arrived.
     pub level: Option<f32>,
+    /// Diagnostic peaks (same "since the previous read" rule) of the decoded source samples
+    /// before the downmix, and of the 16 kHz output. Scalars only.
+    pub raw_level: Option<f32>,
+    pub out_level: Option<f32>,
 }
 
 #[derive(Default)]
 struct StatsAccumulator {
     stats: CaptureStats,
     peak_since_read: Option<f32>,
+    raw_since_read: Option<f32>,
+    out_since_read: Option<f32>,
 }
 
 impl StatsAccumulator {
@@ -94,10 +100,18 @@ impl StatsAccumulator {
         self.peak_since_read = Some(self.peak_since_read.map_or(peak, |q| q.max(peak)));
     }
 
-    /// Returns the counters with the peak since the last call, then resets the peak.
+    fn record_stage(&mut self, p: StagePeaks) {
+        let max = |old: Option<f32>, v: f32| Some(old.map_or(v, |q| q.max(v)));
+        self.raw_since_read = max(self.raw_since_read, p.raw);
+        self.out_since_read = max(self.out_since_read, p.out);
+    }
+
+    /// Returns the counters with the peaks since the last call, then resets them.
     fn read(&mut self) -> CaptureStats {
         let mut out = self.stats;
         out.level = self.peak_since_read.take();
+        out.raw_level = self.raw_since_read.take();
+        out.out_level = self.out_since_read.take();
         out
     }
 }
@@ -114,6 +128,7 @@ pub enum CaptureState {
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorCode {
+    SpeechModel,
     AlreadyRunning,
     NoDefaultDevice,
     EndpointUnavailable,
@@ -529,8 +544,7 @@ impl CaptureController {
         }
     }
 
-    /// Replaces the consumer used by new segments (tests only).
-    #[cfg(test)]
+    /// Replaces the consumer used by new segments.
     pub(crate) fn with_consumers(mut self, consumers: Arc<ConsumerFactory>) -> Self {
         self.consumers = consumers;
         self
@@ -858,6 +872,7 @@ impl SourceEvents for SegmentSink {
         };
         let before = pipeline.counters().source_frames;
         let peak = pipeline.push_packet(packet.data, packet.frames, packet.flags);
+        let stage = pipeline.take_stage_peaks();
         let counters = pipeline.counters();
         let mut d = lock(&self.segment.data);
         d.acc.record(
@@ -866,6 +881,7 @@ impl SourceEvents for SegmentSink {
             packet.flags & FLAG_DISCONTINUITY != 0,
             peak,
         );
+        d.acc.record_stage(stage);
         if let Some(h) = d.pipeline.as_mut() {
             h.counters = counters;
         }
@@ -1329,6 +1345,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn stage_peaks_are_scalars_since_the_last_read_and_reset() {
+        let mut acc = StatsAccumulator::default();
+        assert_eq!(acc.read().raw_level, None);
+        acc.record_stage(StagePeaks { raw: 0.8, out: 0.5 });
+        acc.record_stage(StagePeaks { raw: 0.2, out: 0.6 });
+        let s = acc.read();
+        assert_eq!((s.raw_level, s.out_level), (Some(0.8), Some(0.6)));
+        let s = acc.read();
+        assert_eq!((s.raw_level, s.out_level), (None, None));
+    }
+
+    #[test]
     fn level_is_the_peak_since_the_last_read_and_resets() {
         let mut acc = StatsAccumulator::default();
         assert_eq!(acc.read().level, None);
@@ -1375,7 +1403,9 @@ pub(crate) mod tests {
                     "buffers",
                     "silentBuffers",
                     "discontinuities",
-                    "level"
+                    "level",
+                    "rawLevel",
+                    "outLevel"
                 ]
                 .contains(&k.as_str()),
                 "unexpected stats field {k}"
@@ -1877,7 +1907,7 @@ pub(crate) mod tests {
             (p.input_sample_rate, p.output_sample_rate),
             (48_000, 16_000)
         );
-        assert_eq!(p.queue_capacity, 150);
+        assert_eq!(p.queue_capacity, 400);
         assert!(p.chunks_produced >= p.chunks_consumed);
         assert_eq!(p.order_violations, 0);
         assert!(p.consumer_active);

@@ -16,7 +16,7 @@ concurrency:
 jobs:
   verify:
     name: Lint, test and build (Windows x64)
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: never
@@ -24,20 +24,29 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 22.23.5
 
-      - name: Select Rust stable (MSVC) with rustfmt and clippy
+      - name: Set up the Windows native build
         shell: pwsh
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
-          rustup default stable-x86_64-pc-windows-msvc
+          $clang = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (-not (Test-Path (Join-Path $clang 'libclang.dll'))) {
+            throw 'libclang.dll is required by the speech engine bindings.'
+          }
+          "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
+          cmake --version
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
+          rustup default 1.100.0-x86_64-pc-windows-msvc
           rustc --version
           cargo --version
+          $revision = git rev-parse HEAD
+          ('Tested commit: `{0}`' -f $revision) >> $env:GITHUB_STEP_SUMMARY
 
       - name: Install dependencies (frozen lockfile)
         run: corepack pnpm install --frozen-lockfile
@@ -67,4 +76,4 @@ jobs:
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Tauri build (no installer)
-        run: corepack pnpm tauri build --no-bundle
+        run: corepack pnpm tauri build --no-bundle -- --locked

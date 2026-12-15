@@ -14,7 +14,7 @@ Use synthetic or properly authorized samples. Do not attach real interview recor
 ## Development workflow
 
 1. Read the [README](README.md), [architecture](docs/ARCHITECTURE.md), [security notes](docs/SECURITY.md) and [agent guidance](AGENTS.md).
-2. Discuss scope with the maintainer. Identify the target branch and distinguish the default audio foundation from the experimental personal prototype.
+2. Discuss scope with the maintainer. Identify the target branch and note any Windows, localization or privacy implications.
 3. Create a focused branch from a verified upstream revision. Follow [Git workflow](docs/GIT_WORKFLOW.md).
 4. Keep changes small, use English for engineering content and add tests when behavior changes. Preserve both interface languages.
 5. Run the relevant lint, typecheck, build and Rust checks from the README. Report any checks you could not run; do not claim they passed.
@@ -26,7 +26,7 @@ No direct pushes to main, force pushes, unrelated changes, secrets or generated 
 
 Include the branch and commit, Windows version, expected behavior, actual behavior and minimal reproduction steps. Include only sanitized diagnostic information. For audio defects, describe the playback endpoint type, session state and whether a device change occurred; do not include private audio.
 
-For sensitive security concerns, contact the maintainer privately using an established channel rather than publishing an exploitable report or sensitive evidence. See [security notes](docs/SECURITY.md).
+For sensitive security concerns, use [private vulnerability reporting](SECURITY.md).
 
 ## Responsible use
 
@@ -34,4 +34,4 @@ Test only with permission. Vozvi is intended for practice and authorized assista
 
 ## Licensing
 
-The default branch includes the [GNU General Public License, version 3](LICENSE). Contributions must be compatible with that license; do not submit material you do not have permission to contribute.
+Vozvi Desktop uses the [GNU General Public License, version 3 only](LICENSE). Contributions must be compatible with that license; do not submit material you do not have permission to contribute.

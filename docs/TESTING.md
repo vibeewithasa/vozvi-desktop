@@ -15,33 +15,40 @@ Run commands from the repository root in Windows PowerShell. Use `corepack pnpm`
 | Rust compile check | `cargo check --locked --manifest-path src-tauri/Cargo.toml` |
 | Rust lints, warnings as errors | `cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` |
 | Rust tests | `cargo test --locked --manifest-path src-tauri/Cargo.toml` |
-| Native Windows build, no installer | `corepack pnpm tauri build --no-bundle` |
+| Native Windows build, no installer | `corepack pnpm tauri build --no-bundle -- --locked` |
 
-## What is covered where
+## What runs where
 
-**Automated in CI** (`.github/workflows/ci.yml`, Windows runner, pull requests to `main` and pushes to `main`): every command in the table above. The test suites are: Vitest, 79 tests (8 on localization: first launch, English, Spanish, persistence across remount, invalid stored value, runtime switching with the keyboard, localized error state, translation completeness), 23 on the output-device picker and 48 on the capture panel (including pause, resume, pending requests, reconciliation and accessibility); Rust, 189 unit tests (`app_info`, device selection logic, the audio pipeline: format decoding, downmix, resampling, bounded queue and consumer, the segment engine, and the session lifecycle with deterministic fake sources including race and unresponsive-worker cases, and device-change recovery against a controllable fake device world, native endpoint validation and the notification wake-up logic); four real-Windows tests (device enumeration, a one-second loopback start/stop, rejection of an input endpoint, and registration of the device monitor) are ignored by default and need no particular audio hardware to pass.
+GitHub Actions runs the table above on Windows Server 2025 with Node 22.23.5 and Rust 1.100.0 (MSVC). pnpm is pinned in the package manifest. CMake and x64 LLVM with `libclang.dll` build the native speech dependency. Pull requests test the branch head revision recorded in the job summary. A separate push run validates the resulting main revision after the merge.
 
-**Local smoke test (manual, not in CI):** build the release binary and open `src-tauri/target/release/vozvi-desktop.exe`. During F0-03 and F0-04 this was also done with Windows UI Automation and real mouse clicks; that script is not committed, so there is no repeatable automated GUI test.
+Vitest covers localization and onboarding, output-device selection, capture controls, assist mode, conversations and document handling. The Rust suite covers native capture state, resampling and queueing, session recovery, local settings and provider request handling. Tests requiring audio endpoints or local model weights are ignored in the default suite.
 
-**Manual Windows UI verification:** use the checklist below, and the device-picker steps in [AUDIO_DEVICES.md](AUDIO_DEVICES.md#manual-windows-verification). The ignored real-Windows Rust test runs with `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored`.
+## Release validation scripts (P-LOCAL-10B)
 
-**Planned, not implemented:** audio hardware tests beyond the manual device-picker checks (device removal handling, mixed output, capture), STT accuracy and latency benchmarks (F0-07 defines the protocol), and release, installer and signing verification. No performance results exist.
+Details and results in [P-LOCAL-10B.md](P-LOCAL-10B.md). Run them on the executables in `dist-local`, not on a dev build. They are audible and take minutes each.
 
-## Language selection checklist
+- `node --experimental-strip-types scripts/audio-validation/personalization.mjs <exe>`: the native end-to-end run (windows, settings, documents, auto-send, streaming, revocation, isolation), with screenshots.
+- `node --experimental-strip-types scripts/audio-validation/session-load.mjs <exe> [cycles]`: start/stop cycles, then 300 synthetic exchanges against a mock provider, with memory, GPU, request and render measurements. A conversational test; it does not prove hours of capture.
+- `scripts/audio-validation/outro-clips.ps1` and the ignored `stt_outro_eval` test: the speech-recognition corpus used to remove the outro filter.
+- `node scripts/ui-audit/contrast.mjs`: WCAG contrast of every token pair.
+- `node --experimental-strip-types scripts/ui-audit/layout-audit.mjs <exe> <outDir> [--quick] [--shots]`: drives a compiled executable over WebView2 (isolated settings and a loopback provider) and checks every screen, popover, menu and dialog, plus the floating window at its sizes, for horizontal scroll, clipped or overflowing controls, overlaps and menus outside the window ([P-LOCAL-10F](P-LOCAL-10F.md)). `verify-start.mjs` and `verify-autosend.mjs` check Start feedback, Cancel start and the sending mode natively; `repro-*.mjs` measure the floating options menu and the Start timeline. Set `VOZVI_MODELS_DIR` to reuse the existing models.
+- `scripts/dev/clean.selftest.ps1`: `clean.ps1` against a sandbox; refuses to run its deletion checks while a build is running.
 
-The app stores the locale in WebView storage under `vozvi.ui.locale`. Reproducing a first launch means clearing that stored value.
+## Manual Windows smoke test
 
-> **Destructive, disposable data only.** The current bootstrap profile holds nothing but the locale preference, so with the app closed you may delete `%LOCALAPPDATA%\com.vozvi.desktop` (the whole WebView profile) on a development machine. Do not treat this as a generally safe operation: future versions may keep important local data there. Once the app stores anything else, clear only the locale entry or use a separate disposable profile instead.
+Use a disposable Windows user profile or an isolated WebView data directory and an absolute `VOZVI_SETTINGS_DIR`. Leave existing profiles alone. Open the compiled executable, select English or Spanish, and confirm that interrupted onboarding resumes after restart. Exercise keyboard focus, theme changes and the independent spoken-language setting.
 
-1. First launch shows "Choose your language / Elige tu idioma" with `English` and `Español`, and no status line.
-2. Click `English`: the status reads "Application ready: Vozvi v0.1.0" and the group is labeled "Interface language".
-3. Click `Español`: the status reads "Aplicación lista: Vozvi v0.1.0" and the group is labeled "Idioma de la interfaz", without restarting.
-4. Close and reopen the app: it opens directly in the last chosen language.
-5. With the keyboard only: Tab reaches both buttons with a visible focus ring; Enter activates the focused one; the active language has `aria-pressed="true"`.
-6. Interface language does not affect any transcription setting (none exists yet).
+Use synthetic playback to verify device selection, start, pause, resume, stop and recovery. For a mock provider test and repeatable screenshots, run the UI audit driver with a local model and a new output folder.
+
+```powershell
+$env:VOZVI_MODELS_DIR = 'C:\path\to\models'
+node --experimental-strip-types scripts/ui-audit/capture.mjs <exe> <output-directory>
+```
 
 ## Baseline tool versions observed
 
 Observed during F0-03 and F0-04. These are observations, not requirements (see the README for minimums).
 
 Windows 11 (build 26200) x64; Node 22.16.0; pnpm 10.34.9; Rust 1.100.0 (MSVC target); Tauri CLI 2.12.6; Vite 8.3.8; TypeScript 6.0.3; Vitest 5.1.1; ESLint 10.15.0; Visual Studio Build Tools 2026 with MSVC 14.52 and Windows SDK 10.0.26100; WebView2 Runtime 157.0.4341.60.
+
+Hardware and call-audio validation (F1-06) has its own protocol, scripts and evidence in [AUDIO_VALIDATION.md](AUDIO_VALIDATION.md).

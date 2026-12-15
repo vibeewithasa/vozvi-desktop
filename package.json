@@ -1,6 +1,7 @@
 {
   "name": "vozvi-desktop",
   "private": true,
+  "license": "GPL-3.0-only",
   "version": "0.1.0",
   "type": "module",
   "packageManager": "pnpm@10.34.9",
@@ -18,6 +19,8 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
+    "fflate": "^0.8.4",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

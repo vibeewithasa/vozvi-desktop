@@ -69,5 +69,5 @@ A passing scan does not prove the repository is free of secrets.
 ## Related
 
 - [AGENTS.md](../AGENTS.md)
-- [SECURITY.md](SECURITY.md) and [TESTING.md](TESTING.md)
+- [Security policy](../SECURITY.md) and [desktop security model](SECURITY.md) and [TESTING.md](TESTING.md)
 - The separate backend experiment is outside the current desktop-only scope.

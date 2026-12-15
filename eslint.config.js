@@ -16,4 +16,10 @@ export default tseslint.config(
     files: ["*.config.{js,ts}"],
     languageOptions: { globals: globals.node },
   },
+  {
+    // Local validation tooling (Node, not shipped): empty catch blocks are intentional retries.
+    files: ["scripts/**/*.mjs"],
+    languageOptions: { globals: { ...globals.node, WebSocket: "readonly" } },
+    rules: { "no-empty": ["error", { allowEmptyCatch: true }] },
+  },
 );

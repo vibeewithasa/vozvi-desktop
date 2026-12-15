@@ -12,6 +12,7 @@ appsettings.*.local.json
 # Agent artifacts
 .claude/settings.local.json
 .codex/
+.serena/
 graphify-out/
 .ponytail*
 
@@ -36,6 +37,19 @@ Thumbs.db
 
 *.p12
 .pnpm-store/
+
+# Workspace-local output, tools and recovery copies
+/backups/
+/dist-local/
+/evidence/
+/gt/
+/toolchain/
+/models/
+*.exe
+*.pdb
+*.bin
+*.bak
+*.damaged*
 
 # STT benchmark private data (never commit audio, models or private transcripts)
 benchmark-data/

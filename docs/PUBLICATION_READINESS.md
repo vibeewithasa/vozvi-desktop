@@ -1,38 +1,25 @@
 # Publication readiness
 
-This checklist records remaining public-repository review and release requirements. The repository is already public; this does not approve merging the personal prototype or distributing binaries.
+Vozvi Desktop is a public GPLv3 Windows development preview. This checklist covers source alignment and the work required before distributing a binary.
 
-## Current state
+## Source and collaboration
 
-- Default branch: Windows audio foundation, with known WebView CSP release blocker.
-- Personal prototype: separate development branch with experimental local transcription and contextual AI assistance.
-- Backend: separate, private .NET foundation; no deployed service is required for the personal prototype.
-- The default branch includes GPL v3; no public installer or production readiness claim.
+- [x] GPLv3 license text and package metadata.
+- [x] Contribution guide, issue and PR templates, code of conduct, and private vulnerability reporting.
+- [x] Publication review for the local source changes and the public Git history. The public RSA signing fixture is used by OAuth tests.
+- [x] Initial dependency license inventory and audit of the Windows lockfiles. See [third-party notices](../THIRD_PARTY_NOTICES.md).
+- [ ] Verify the exact PR revision with Windows Actions and review the diff before the maintainer approves a history-preserving merge.
+- [ ] Verify the resulting main revision and push CI after merge.
 
-## Public repository review (outstanding unless verified)
+## Before distributing a binary
 
-- [ ] Maintainer explicitly approves the source publication scope (including all branches, tags, history and associated GitHub content).
-- [ ] Review all reachable history and current files for credentials, tokens, personal context, real transcripts, model artifacts and private paths. Rotate any exposed credentials; do not assume deletion in a new commit removes historical data.
-- [ ] Audit dependency, model, sample and asset licensing and redistribution conditions.
-- [x] Add GPL v3 license text on the default branch.
-- [ ] Confirm ownership, license scope across branches and required third-party notices.
-- [ ] Review external provider authentication and API integration against applicable provider documentation and terms. Do not claim endorsement or guaranteed subscription compatibility.
-- [ ] Review repository metadata, README links and any internal-only documents for public suitability.
-- [ ] Configure contribution and private vulnerability reporting channels. Review branch protection, Actions permissions and spending limits.
-- [ ] Verify that the published source matches its documented status and does not expose private backend material.
+- Review the resolved dependency graph, including native code, and preserve all necessary notices and corresponding source. Record origin and terms for weights if any are distributed.
+- Re-run dependency advisories. The Windows audit still reports [crypto-bigint](https://rustsec.org/advisories/RUSTSEC-2026-0387.html), [curve25519-dalek](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) and [rsa](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) in the JWT dependency graph. Production JWT handling accepts RS256 and verifies public-key signatures. Private-key signing is confined to the test fixture. Review these production call paths and available upstream updates before shipping an executable.
+- Run the authorized audio-device test matrix and an independent clean Windows CPU build. Validate Vulkan separately, including its driver and SDK requirements.
+- Exercise allowed provider flows with synthetic data, including cancellation and failure. Check the provider terms, privacy copy and account eligibility before offering a public build.
+- Verify keyboard operation, screen-reader announcements, display scaling, data retention and deletion.
+- Obtain maintainer approval before publishing an executable.
 
-## Before distributing a build
+## Maintainer program
 
-- [ ] Resolve default-branch security release blockers and review prototype-specific controls.
-- [ ] Validate authorized end-to-end audio, transcription, cancellation, device recovery and provider failure handling.
-- [ ] Validate supported hardware, CPU and GPU modes, display scaling and accessibility.
-- [ ] Document reproducible builds, model acquisition and checksums, installation and uninstall.
-- [ ] Review local data retention, deletion, encrypted storage and external sharing disclosures.
-- [ ] Document known limitations and supported Windows versions.
-- [ ] Publish only after explicit release approval.
-
-## Maintainer-program applications
-
-Apply only after satisfying the actual program requirements, including public visibility and applicable open-source licensing. Report genuine maintenance activity and adoption; do not invent users, downloads, stars, contributors, releases or test outcomes. Improving documentation is useful but does not establish ecosystem adoption or guarantee acceptance.
-
-The [official Codex for Open Source program](https://developers.openai.com/community/codex-for-oss) describes its current selection criteria.
+Use the [current Codex for Open Source program](https://developers.openai.com/community/codex-for-oss) and [application](https://openai.com/form/codex-for-oss/). Use the public repository URL and factual evidence of maintainership and project activity.

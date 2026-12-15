@@ -1,0 +1,15 @@
+name: Feature request
+description: Propose a change to the Windows desktop project.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to accomplish?
+      description: Describe the workflow and where it currently gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed change
+      description: Include any implications for accessibility, localization, privacy or external providers.
