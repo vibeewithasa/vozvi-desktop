@@ -1,20 +1,21 @@
 # Publication readiness
 
-This is a checklist for a potential future open-source release, not approval to change visibility, merge the personal prototype or release binaries.
+This checklist records remaining public-repository review and release requirements. The repository is already public; this does not approve merging the personal prototype or distributing binaries.
 
 ## Current state
 
 - Default branch: Windows audio foundation, with known WebView CSP release blocker.
 - Personal prototype: separate development branch with experimental local transcription and contextual AI assistance.
 - Backend: separate, private .NET foundation; no deployed service is required for the personal prototype.
-- No open-source license selected; no public installer or production readiness claim.
+- The default branch includes GPL v3; no public installer or production readiness claim.
 
-## Before changing repository visibility
+## Public repository review (outstanding unless verified)
 
 - [ ] Maintainer explicitly approves the source publication scope (including all branches, tags, history and associated GitHub content).
 - [ ] Review all reachable history and current files for credentials, tokens, personal context, real transcripts, model artifacts and private paths. Rotate any exposed credentials; do not assume deletion in a new commit removes historical data.
 - [ ] Audit dependency, model, sample and asset licensing and redistribution conditions.
-- [ ] Choose an appropriate license, confirm ownership and add the approved license and required notices.
+- [x] Add GPL v3 license text on the default branch.
+- [ ] Confirm ownership, license scope across branches and required third-party notices.
 - [ ] Review external provider authentication and API integration against applicable provider documentation and terms. Do not claim endorsement or guaranteed subscription compatibility.
 - [ ] Review repository metadata, README links and any internal-only documents for public suitability.
 - [ ] Configure contribution and private vulnerability reporting channels. Review branch protection, Actions permissions and spending limits.

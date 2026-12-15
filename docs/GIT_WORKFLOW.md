@@ -1,16 +1,16 @@
 # Git workflow and repository safety
 
-This repository is private on GitHub Free. GitHub Free does **not** offer enforceable branch protection or rulesets for private repositories (the API returns HTTP 403 "Upgrade to GitHub Pro or make this repository public"). Nothing below is enforced by GitHub, and we do not plan to upgrade or change visibility. The safety of `main` depends on following this procedure.
+This repository is now public. The previous private-repository limitations no longer necessarily apply. Verify active branch protection and rulesets in GitHub settings; this document does not assume that any specific rule is configured. Continue following the review procedure below.
 
 ## What enforces what
 
 | Layer | Controls | Strength |
 |---|---|---|
-| A. GitHub-enforced | Repository permissions; the token and Actions settings (workflow `contents: read`); private visibility | Real, but there is no rule that forces PRs or green CI before a merge |
+| A. GitHub-enforced | Repository permissions and Actions settings (workflow `contents: read`); any configured protection rules | Verify configured rules independently |
 | B. Local machine | Optional versioned `pre-push` hook (below); `.gitignore`; `.gitattributes` | Convenience only. Bypassed by `git push --no-verify`, by not enabling it, or by another clone |
 | C. Procedure and agent instructions | This document and `AGENTS.md` | Only as strong as the people and agents who follow it |
 
-An authorized repository administrator can bypass every procedural control. CI results are informational: GitHub will not stop a merge with failing checks on this plan.
+Procedural controls alone do not prevent an authorized administrator from bypassing them. Verify whether GitHub requires successful CI and reviews before merging.
 
 ## Policy
 
@@ -70,4 +70,4 @@ A passing scan does not prove the repository is free of secrets.
 
 - [AGENTS.md](../AGENTS.md)
 - [SECURITY.md](SECURITY.md) and [TESTING.md](TESTING.md)
-- Sibling repository: [vozvi-api](https://github.com/vibeewithasa/vozvi-api) (same workflow)
+- The separate backend experiment is outside the current desktop-only scope.

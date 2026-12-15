@@ -1,6 +1,6 @@
 # Contributing to Vozvi
 
-Vozvi is an active private development project. This guide describes the workflow for authorized collaborators and prospective contributions if the maintainer later publishes the repository under an open-source license.
+Vozvi is a public, early-stage open-source Windows desktop project. Contributions are welcome within the current project scope and maintainer review process.
 
 ## Where to help
 
@@ -34,4 +34,4 @@ Test only with permission. Vozvi is intended for practice and authorized assista
 
 ## Licensing
 
-No public contribution or redistribution license has been granted. A licensing decision is required before opening contributions to the general public.
+The default branch includes the [GNU General Public License, version 3](LICENSE). Contributions must be compatible with that license; do not submit material you do not have permission to contribute.
