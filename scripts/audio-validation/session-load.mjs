@@ -150,8 +150,9 @@ try {
   main = await connect(false);
   log("connected");
   await until(async () => (await main.run("document.body?.innerText.trim().length")) > 0, "first paint");
-  if (await main.run("document.querySelector('.welcome') !== null")) {
-    await main.run("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='English').click()");
+  if (await main.run("!document.querySelector('.sidebar')")) {
+    // This disposable profile measures the session lifecycle after first-run setup.
+    await main.run("localStorage.setItem('vozvi.ui.locale', 'en'); localStorage.setItem('vozvi.ui.onboarding', 'complete'); location.reload()");
   }
   await until(() => main.run("document.querySelector('.sidebar') !== null"), "application");
   log("application ready");

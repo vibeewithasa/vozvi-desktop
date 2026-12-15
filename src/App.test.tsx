@@ -9,7 +9,13 @@ import App from "./App";
 import { emptyJob, emptyProfile, type ChatGptView } from "./assistant/assistant";
 import { LocaleProvider } from "./i18n";
 import { LOCALE_STORAGE_KEY } from "./i18n/storage";
-import { MESSAGES, SUPPORTED_LOCALES, type MessageKey } from "./i18n/translations";
+import { MESSAGES, SUPPORTED_LOCALES, type Locale, type MessageKey } from "./i18n/translations";
+import { ONBOARDING_STORAGE_KEY } from "./shell/onboardingProgress";
+
+function returningUser(locale: Locale) {
+  window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+  window.localStorage.setItem(ONBOARDING_STORAGE_KEY, "complete");
+}
 
 function mount() {
   return render(
@@ -55,26 +61,57 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("first launch", () => {
-  it("asks for a language and does not show the starter screen", () => {
+  it("asks for a language and waits for a confirmed choice", () => {
     mount();
-    expect(screen.getByRole("button", { name: "English" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Español" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "English" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Español" })).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue / Continuar" }).disabled).toBe(true);
     expect(screen.queryByRole("status")).toBeNull();
     expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBeNull();
   });
 
-  it("selects English and persists it, then offers to connect an AI service", async () => {
+  it("previews a language without advancing or saving and confirms with the keyboard", async () => {
+    const user = userEvent.setup();
     mount();
-    await userEvent.click(screen.getByRole("button", { name: "English" }));
+    await user.click(screen.getByRole("radio", { name: "Español" }));
+    expect(screen.getByRole("heading", { name: "Elige tu idioma" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Conecta tu IA" })).toBeNull();
+    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBeNull();
+
+    screen.getByRole("radio", { name: "Español" }).focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "English" }).checked).toBe(true);
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Continue" }));
+    await user.keyboard("{Enter}");
     expect(await screen.findByRole("heading", { name: "Connect your AI" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Connect your AI" }));
     expect(document.documentElement.lang).toBe("en");
     expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("en");
   });
 
-  it("selects Spanish and persists it", async () => {
+  it("returns from the profile step to correct the language without losing the current step", async () => {
+    const user = userEvent.setup();
     mount();
-    await userEvent.click(screen.getByRole("button", { name: "Español" }));
-    expect(await screen.findByRole("heading", { name: "Conecta tu IA" })).toBeTruthy();
+    await user.click(screen.getByRole("radio", { name: "English" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.click(await screen.findByRole("button", { name: "Skip for now" }));
+    expect(await screen.findByRole("heading", { name: "Add your résumé" })).toBeTruthy();
+    await user.click(screen.getByRole("switch", { name: MESSAGES.en.localShareMyInfo }));
+
+    await user.click(screen.getByRole("button", { name: "Change language" }));
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "English" }).checked).toBe(true);
+    await user.click(screen.getByRole("radio", { name: "Español" }));
+    await user.click(screen.getByRole("button", { name: "Atrás" }));
+    expect(screen.getByRole("heading", { name: "Add your résumé" })).toBeTruthy();
+    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("en");
+
+    await user.click(screen.getByRole("button", { name: "Change language" }));
+    await user.click(screen.getByRole("radio", { name: "Español" }));
+    await user.click(screen.getByRole("button", { name: "Continuar" }));
+    expect(document.activeElement?.textContent).toBe(MESSAGES.es.onbProfileTitle);
+    expect(screen.getByText("Paso 3 de 3")).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("switch", { name: MESSAGES.es.localShareMyInfo }).checked).toBe(true);
     expect(document.documentElement.lang).toBe("es");
     expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("es");
   });
@@ -82,7 +119,8 @@ describe("first launch", () => {
   it("lets a new user skip both steps and reach Home without sending anything", async () => {
     const user = userEvent.setup();
     mount();
-    await user.click(screen.getByRole("button", { name: "English" }));
+    await user.click(screen.getByRole("radio", { name: "English" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
     await user.click(await screen.findByRole("button", { name: "Skip for now" }));
     expect(await screen.findByRole("heading", { name: "Add your résumé" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Go to Home" }));
@@ -98,8 +136,41 @@ describe("first launch", () => {
 });
 
 describe("persistence", () => {
+  it("resumes after selecting a language, keeps the current step across restarts, and only skips setup after completion", async () => {
+    const user = userEvent.setup();
+    const welcome = mount();
+    await user.click(screen.getByRole("radio", { name: "Español" }));
+    await user.click(screen.getByRole("button", { name: "Continuar" }));
+    await screen.findByRole("heading", { name: "Conecta tu IA" });
+    expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).not.toBe("complete");
+    welcome.unmount();
+
+    const connection = mount();
+    const skip = await screen.findByRole("button", { name: "Omitir por ahora" });
+    expect(screen.queryByRole("radio", { name: "Español" })).toBeNull();
+    await user.click(skip);
+    expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("3");
+    connection.unmount();
+
+    const profile = mount();
+    await user.click(await screen.findByRole("button", { name: MESSAGES.es.onbFinish }));
+    expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("complete");
+    profile.unmount();
+
+    mount();
+    expect(await screen.findByRole("navigation", { name: "Secciones" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: MESSAGES.es.onbProfileTitle })).toBeNull();
+  });
+
+  it("offers setup for an older profile with a saved language without changing its provider", async () => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    mount();
+    expect(await screen.findByRole("button", { name: "Skip for now" })).toBeTruthy();
+    expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "save_local_settings")).toBe(false);
+  });
+
   it("skips the selection screen and the first-run setup after a remount", async () => {
-    window.localStorage.setItem(LOCALE_STORAGE_KEY, "es");
+    returningUser("es");
     const user = userEvent.setup();
     mount();
     await user.click(await screen.findByRole("button", { name: "Ajustes" }));
@@ -117,7 +188,7 @@ describe("persistence", () => {
 
 describe("switching and accessibility", () => {
   it("switches language at runtime with the keyboard", async () => {
-    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    returningUser("en");
     const user = userEvent.setup();
     mount();
     await user.click(await screen.findByRole("button", { name: "Settings" }));
@@ -144,7 +215,7 @@ describe("switching and accessibility", () => {
   });
 
   it("shows a localized error when the backend call fails", async () => {
-    window.localStorage.setItem(LOCALE_STORAGE_KEY, "es");
+    returningUser("es");
     vi.mocked(invoke).mockImplementation((command) =>
       (command === "app_info" ? Promise.reject(new Error("boom")) : Promise.resolve(replies[command])) as ReturnType<typeof invoke>,
     );
@@ -172,7 +243,7 @@ describe("translations", () => {
 
 describe("ChatGPT plan setup", () => {
   it("shows the authorized account and uses explicit per-test context consent", async () => {
-    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    returningUser("en");
     const user = userEvent.setup();
     const localSettings = replies.local_settings as { settings: Record<string, unknown> };
     const chat: ChatGptView = {
@@ -209,7 +280,7 @@ describe("ChatGPT plan setup", () => {
   });
 
   it("runs the connection check only on request and shows why a request failed", async () => {
-    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    returningUser("en");
     const user = userEvent.setup();
     const localSettings = replies.local_settings as { settings: Record<string, unknown> };
     const snapshot = replies.assistant_snapshot as Record<string, unknown>;
@@ -263,7 +334,7 @@ describe("saved context", () => {
   };
 
   beforeEach(() => {
-    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    returningUser("en");
     vi.mocked(invoke).mockImplementation((command) => Promise.resolve(
       command === "local_settings" ? profileSettings()
         : command === "documents_list" ? [resume]
@@ -312,7 +383,7 @@ describe("saved context", () => {
 });
 
 describe("home", () => {
-  beforeEach(() => window.localStorage.setItem(LOCALE_STORAGE_KEY, "en"));
+  beforeEach(() => returningUser("en"));
 
   it("leads a user without an AI service to connect one, without starting anything", async () => {
     const user = userEvent.setup();
@@ -344,7 +415,7 @@ describe("home", () => {
 });
 
 describe("question sending mode", () => {
-  beforeEach(() => window.localStorage.setItem(LOCALE_STORAGE_KEY, "en"));
+  beforeEach(() => returningUser("en"));
 
   /** A configured API provider, the saved preference, and a capture that starts when asked. */
   function configured(autoSend: boolean) {
@@ -438,7 +509,7 @@ describe("question sending mode", () => {
 
 describe("live session", () => {
   it("keeps the conversation on screen while the audio device is recovering", async () => {
-    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    returningUser("en");
     const snapshot = replies.assistant_snapshot as Record<string, unknown>;
     const exchange = {
       id: 1, number: 1, requestId: 1, sessionId: 5, questionId: "1", question: "What is a lifetime?", text: "How long a borrow lives.",
@@ -464,7 +535,7 @@ describe("live session", () => {
 });
 
 describe("damaged storage", () => {
-  beforeEach(() => window.localStorage.setItem(LOCALE_STORAGE_KEY, "en"));
+  beforeEach(() => returningUser("en"));
 
   it("explains an unreadable file and repairs only what the user chooses", async () => {
     let damaged = true;

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Concept C — Precision Instrument (synthetic data)</title>
+<style>
+@font-face { font-family: "Geist"; src: url("../fonts/geist-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Geist Mono"; src: url("../fonts/geist-mono-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; }
+:root[data-theme="dark"] { --bg:#0c0c0e; --panel:#121214; --well:#09090b; --line:#27272a; --line2:#1c1c1f; --ink:#fafafa; --ink2:#b4b4bc; --ink3:#8a8a93; --accent:#fafafa; --accent-ink:#09090b; --desk-a:#26313d; --desk-b:#0b0f14; }
+:root[data-theme="light"] { --bg:#f1f1f3; --panel:#ffffff; --well:#f4f4f5; --line:#dcdce0; --line2:#ececef; --ink:#09090b; --ink2:#52525b; --ink3:#71717a; --accent:#09090b; --accent-ink:#fafafa; --desk-a:#cfd8e3; --desk-b:#eef1f5; }
+* { box-sizing:border-box; margin:0; }
+body { font:13px/1.45 "Geist",system-ui,sans-serif; color:var(--ink); background:var(--bg); width:1180px; height:780px; overflow:hidden; -webkit-font-smoothing:antialiased; }
+.mono { font-family:"Geist Mono",monospace; letter-spacing:-.01em; }
+.label { font:500 11px "Geist Mono",monospace; color:var(--ink3); text-transform:uppercase; letter-spacing:.06em; }
+.screen { display:none; width:100%; height:100%; }
+body[data-view="home"] #home, body[data-view="session"] #session { display:grid; } body[data-view="floating"] #floating { display:block; }
+.app { grid-template-rows:40px 1fr 28px; }
+.titlebar { display:flex; align-items:center; border-bottom:1px solid var(--line); padding-left:14px; }
+.wordmark { display:flex; align-items:center; gap:8px; font-weight:600; font-size:14px; letter-spacing:-.02em; margin-right:20px; }
+.mark { display:flex; gap:2px; align-items:center; height:14px; } .mark i { width:2.5px; border-radius:1px; background:var(--ink); }
+.tabs { display:flex; height:100%; } .tabs a { display:flex; align-items:center; padding:0 14px; color:var(--ink2); position:relative; } .tabs a.on { color:var(--ink); } .tabs a.on::after { content:""; position:absolute; left:10px; right:10px; bottom:-1px; height:2px; background:var(--ink); }
+.ctl { margin-left:auto; display:flex; height:100%; } .ctl b { width:44px; display:grid; place-items:center; color:var(--ink2); font-weight:400; }
+.status { display:flex; align-items:center; gap:18px; padding:0 14px; border-top:1px solid var(--line); color:var(--ink3); font:11.5px "Geist Mono",monospace; }
+.status .dot { width:7px; height:7px; border-radius:50%; border:1px solid var(--ink3); display:inline-block; margin-right:7px; } .status .on .dot { background:var(--ink); border-color:var(--ink); } .status .on { color:var(--ink); } .status .end { margin-left:auto; }
+.btn { display:inline-flex; align-items:center; gap:8px; height:32px; padding:0 14px; border-radius:6px; background:var(--accent); color:var(--accent-ink); font-weight:600; }
+.btn2 { display:inline-flex; align-items:center; height:32px; padding:0 12px; border-radius:6px; box-shadow:inset 0 0 0 1px var(--line); color:var(--ink); }
+kbd { font:500 10.5px "Geist Mono",monospace; padding:1px 5px; border-radius:4px; box-shadow:inset 0 0 0 1px var(--line); color:var(--ink2); } .btn kbd { box-shadow:inset 0 0 0 1px rgb(128 128 128/.5); color:inherit; }
+/* home */
+.home { display:grid; grid-template-columns:minmax(0,1fr) 330px; min-height:0; }
+.col { padding:20px 24px; display:flex; flex-direction:column; gap:18px; min-width:0; }
+.col + .col { border-left:1px solid var(--line); }
+.hero { border-radius:8px; background:var(--well); box-shadow:inset 0 0 0 1px var(--line); padding:20px 22px; display:flex; flex-direction:column; gap:16px; }
+.hero h1 { font-size:30px; line-height:1.1; font-weight:550; letter-spacing:-.035em; }
+.meter { display:flex; align-items:flex-end; gap:2px; height:48px; border-bottom:1px solid var(--line); }
+.meter i { width:100%; max-width:5px; background:var(--line); height:3px; } .meter i:nth-child(10n+1) { height:8px; background:var(--ink3); }
+.scale { display:flex; justify-content:space-between; font:10.5px "Geist Mono",monospace; color:var(--ink3); margin-top:-10px; }
+.spec { display:grid; grid-template-columns:1fr 1fr; gap:0; border-radius:8px; box-shadow:inset 0 0 0 1px var(--line); overflow:hidden; }
+.spec div { padding:12px 14px; border-right:1px solid var(--line); border-bottom:1px solid var(--line); } .spec div:nth-child(2n) { border-right:0; } .spec div:nth-last-child(-n+2) { border-bottom:0; }
+.spec .v { margin-top:3px; font-size:14px; font-weight:500; } .spec .s { color:var(--ink3); font-size:12px; }
+.act { display:flex; gap:10px; align-items:center; }
+.list .it { display:flex; align-items:center; gap:10px; padding:9px 10px; border-radius:6px; color:var(--ink2); } .list .it.on { background:var(--well); color:var(--ink); box-shadow:inset 0 0 0 1px var(--line); }
+.list .it::before { content:""; width:8px; height:8px; border-radius:50%; box-shadow:inset 0 0 0 1px var(--ink3); flex:none; } .list .it.on::before { background:var(--ink); box-shadow:none; }
+/* session */
+.sess { display:grid; grid-template-columns:230px minmax(0,1fr) 250px; min-height:0; }
+.pane { display:flex; flex-direction:column; min-height:0; min-width:0; } .pane + .pane { border-left:1px solid var(--line); }
+.ph { display:flex; align-items:center; gap:10px; height:38px; padding:0 14px; border-bottom:1px solid var(--line); flex:none; }
+.seg { padding:10px 14px; border-bottom:1px solid var(--line2); color:var(--ink2); } .seg .label { display:block; margin-bottom:2px; }
+.thread { flex:1; overflow:hidden; padding:4px 22px; }
+.q { padding:18px 0; border-bottom:1px solid var(--line2); } .q .head { display:flex; gap:10px; margin-bottom:6px; align-items:center; }
+.q .n { font:600 11px "Geist Mono",monospace; padding:1px 6px; border-radius:4px; background:var(--accent); color:var(--accent-ink); }
+.q h2 { font-size:16.5px; line-height:1.35; font-weight:550; letter-spacing:-.015em; margin-bottom:8px; }
+.a { font-size:14.5px; line-height:1.6; color:var(--ink2); } .a li { margin:3px 0 3px 16px; } .a strong { color:var(--ink); font-weight:600; }
+.acts { display:flex; gap:14px; margin-top:8px; font-size:12px; color:var(--ink3); }
+.caret { display:inline-block; width:6px; height:1em; background:var(--ink); vertical-align:-2px; margin-left:2px; }
+.compose { border-top:1px solid var(--line); padding:12px 22px; display:flex; gap:12px; align-items:center; color:var(--ink3); flex:none; }
+.lvl { display:flex; gap:2px; align-items:flex-end; height:26px; padding:8px 14px 0; } .lvl i { width:3px; background:var(--ink); }
+/* floating */
+.desk { position:absolute; inset:0; background:linear-gradient(135deg,var(--desk-a),var(--desk-b)); }
+.fake { position:absolute; left:40px; top:48px; width:600px; height:480px; border-radius:8px; background:rgb(255 255 255/.08); box-shadow:inset 0 0 0 1px rgb(255 255 255/.08); padding:16px; color:#9db; font:12px/1.7 "Geist Mono",monospace; }
+.float { position:absolute; right:52px; top:48px; width:400px; height:580px; border-radius:10px; overflow:hidden; display:flex; flex-direction:column; background:color-mix(in srgb,var(--panel) 90%,transparent); backdrop-filter:blur(18px); box-shadow:0 0 0 1px var(--line),0 18px 44px rgb(0 0 0/.4); }
+.fh { height:34px; display:flex; align-items:center; gap:10px; padding:0 0 0 12px; border-bottom:1px solid var(--line); flex:none; }
+.fh .tools { margin-left:auto; display:flex; height:100%; } .fh .tools b { width:34px; display:grid; place-items:center; font-weight:400; color:var(--ink2); }
+.fst { display:flex; align-items:center; gap:10px; padding:8px 14px; border-bottom:1px solid var(--line2); } .fst .st { font-weight:600; }
+.fbody { flex:1; padding:0 16px; overflow:hidden; } .fbody .q { padding:14px 0; } .fbody .q h2 { font-size:15px; } .fbody .a { font-size:13.5px; }
+.ffoot { border-top:1px solid var(--line); display:grid; grid-template-columns:1fr 1fr; flex:none; } .ffoot span { height:38px; display:grid; place-items:center; font-weight:600; } .ffoot span + span { border-left:1px solid var(--line); }
+.heard { padding:6px 14px; border-top:1px solid var(--line2); color:var(--ink3); font-size:12px; flex:none; }
+</style>
+</head>
+<body>
+<script>
+const p=new URLSearchParams(location.search);document.documentElement.dataset.theme=p.get("theme")||"dark";document.body.dataset.view=p.get("view")||"home";
+const bars=(n,live,h)=>Array.from({length:n},(_,i)=>`<i style="height:${live?3+Math.round(Math.abs(Math.sin(i*.7)*Math.cos(i*.23))*h):3}px"></i>`).join("");
+const chrome=on=>`<div class="titlebar"><div class="wordmark"><span class="mark"><i style="height:5px"></i><i style="height:10px"></i><i style="height:14px"></i><i style="height:8px"></i><i style="height:4px"></i></span>vozvi</div><nav class="tabs">${["Session","Profile","Vacancy","Instructions","Connections","Test","Settings"].map(t=>`<a class="${t===on?"on":""}">${t}</a>`).join("")}</nav><div class="ctl"><b>–</b><b>▢</b><b>✕</b></div></div>`;
+</script>
+
+<section id="home" class="screen app"><script>document.currentScript.parentElement.insertAdjacentHTML("afterbegin",chrome("Session"))</script>
+  <div class="home">
+    <div class="col">
+      <div class="hero">
+        <div class="label">New session</div><h1>Not listening.<br>Ready to start.</h1>
+        <div class="meter"><script>document.currentScript.parentElement.innerHTML=bars(160,false)</script></div>
+        <div class="scale"><span>−60</span><span>−40</span><span>−20</span><span>0 dB</span></div>
+        <div class="act"><span class="btn">Start session <kbd>Ctrl ↵</kbd></span><span class="btn2">Test AI</span><span style="margin-left:auto;color:var(--ink3)" class="mono">Audio stays in memory</span></div>
+      </div>
+      <div class="spec">
+        <div><span class="label">Input</span><div class="v">System default</div><div class="s">HyperX headset · playback mix</div></div>
+        <div><span class="label">Model</span><div class="v">GPT-5.4 mini</div><div class="s">ChatGPT account</div></div>
+        <div><span class="label">Context</span><div class="v">3 documents</div><div class="s">Profile · Vacancy</div></div>
+        <div><span class="label">Sending</span><div class="v">Manual</div><div class="s">Confirm automatic per session</div></div>
+      </div>
+    </div>
+    <div class="col"><span class="label">Playback device</span><div class="list"><div class="it on">System default</div><div class="it">Communications default</div><div class="it">CABLE In 16ch</div><div class="it">Speakers (Realtek)</div></div></div>
+  </div>
+  <div class="status"><span><i class="dot"></i>Idle</span><span>whisper large-v3</span><span>Vulkan</span><span class="end">English</span></div>
+</section>
+
+<section id="session" class="screen app"><script>document.currentScript.parentElement.insertAdjacentHTML("afterbegin",chrome("Session"))</script>
+  <div class="sess">
+    <div class="pane"><div class="ph"><span class="label">Heard</span></div><div class="seg"><span class="label">02:24 PM</span>How do you handle a disagreement with a teammate…</div><div class="seg"><span class="label">02:21 PM</span>Walk me through how you would design a rate limiter.</div></div>
+    <div class="pane"><div class="ph"><span class="label">Conversation</span><span class="btn2" style="height:24px;margin-left:auto">Clear</span></div>
+      <div class="thread">
+        <div class="q"><div class="head"><span class="n">Q1</span><span class="label">02:21 PM</span></div><h2>Walk me through how you would design a rate limiter.</h2><div class="a"><p>I would start with the contract: <strong>who is limited, by what key, and what happens at the limit.</strong></p><ul><li>Token bucket per API key, refilled at a steady rate.</li><li>Atomic Lua counters in Redis.</li></ul><div class="acts"><span>Copy</span><span>Regenerate</span><span>Shorter</span><span>Longer</span></div></div></div>
+        <div class="q" style="border:0"><div class="head"><span class="n">Q2</span><span class="label">02:24 PM</span></div><h2>How do you handle a disagreement with a teammate on a technical decision?</h2><div class="a"><p>I separate the decision from the person, write both options down, and run the smallest experiment that settles it<span class="caret"></span></p></div></div>
+      </div>
+      <div class="compose"><span>Type or edit a question…</span><span class="btn" style="margin-left:auto;height:28px">Send</span></div></div>
+    <div class="pane"><div class="ph"><span class="label">Session</span></div><div class="seg"><span class="label">State</span><b style="color:var(--ink)">Listening</b></div><div class="seg"><span class="label">Elapsed</span><span class="mono" style="color:var(--ink)">00:14:32</span></div><div class="seg"><span class="label">Model</span>GPT-5.4 mini</div><div class="seg"><span class="label">Sending</span>Manual</div><div class="seg" style="display:flex;gap:8px"><span class="btn2">Pause</span><span class="btn2">End</span></div></div>
+  </div>
+  <div class="status"><span class="on"><i class="dot"></i>Listening</span><span>00:14:32</span><span>2 questions</span><span class="end">whisper large-v3 · Vulkan</span></div>
+</section>
+
+<section id="floating" class="screen"><div class="desk"></div>
+  <div class="fake"><span style="color:#e8c">function</span> handleQuestion(q) {<br>&nbsp;&nbsp;const plan = buildPlan(q);<br>&nbsp;&nbsp;return plan.steps.map(run);<br>}<br><br>// meeting notes — synthetic background</div>
+  <div class="float">
+    <div class="fh"><span class="wordmark" style="margin:0;font-size:13px"><span class="mark"><i style="height:5px"></i><i style="height:10px"></i><i style="height:14px"></i><i style="height:8px"></i><i style="height:4px"></i></span>vozvi</span><div class="tools"><b>Aa</b><b>⌃</b><b>–</b><b>✕</b></div></div>
+    <div class="fst"><span class="st">● Listening</span><span class="label">manual</span><div class="lvl" style="margin-left:auto;padding:0"><script>document.currentScript.parentElement.innerHTML=bars(26,true,18)</script></div></div>
+    <div class="fbody">
+      <div class="q"><div class="head"><span class="n">Q1</span></div><h2>Walk me through how you would design a rate limiter.</h2><div class="a"><p><strong>Contract first:</strong> who is limited, by what key, and what happens at the limit.</p><ul><li>Token bucket per API key.</li><li>Atomic counters in Redis.</li></ul></div></div>
+      <div class="q" style="border:0"><div class="head"><span class="n">Q2</span></div><h2>How do you handle a disagreement with a teammate?</h2><div class="a"><p>I separate the decision from the person and run the smallest experiment<span class="caret"></span></p></div></div>
+    </div>
+    <div class="heard">Heard · How do you handle a disagreement…</div>
+    <div class="ffoot"><span>Pause</span><span>End session</span></div>
+  </div>
+</section>
+</body>
+</html>

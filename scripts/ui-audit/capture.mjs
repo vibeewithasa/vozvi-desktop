@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { makeDocx, makePdf } from "../../src/documents/fixtures.ts";
+import { chooseEnglish } from "./harness.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const exe = resolve(root, process.argv[2] ?? "../gt/release/vozvi-desktop.exe");
@@ -73,7 +74,7 @@ const jobMd = file("vacancy-synthetic.md", "# Vacancy\n\nSenior platform enginee
 const VIEW = ".view:not([hidden])";
 // Where each screen of the tour lives: a main section, then optionally a Settings section and the diagnostics disclosure.
 const ROUTES = {
-  "AI Connections": ["Settings", "Artificial intelligence"], "AI Instructions": ["Settings", "Responses"], "Test AI": ["Settings", "Advanced", "Diagnostics"],
+  "AI Connections": ["Settings", "Artificial intelligence"], "AI Instructions": ["Response style"], "Test AI": ["Settings", "Advanced", "Diagnostics"],
   "My Information": ["My profile"], "Job Context": ["Vacancy"], Settings: ["Settings", "General"],
   "Settings Floating": ["Settings", "Floating window"], "Settings Audio": ["Settings", "Audio"], "Settings Privacy": ["Settings", "Privacy & data"], "Settings Advanced": ["Settings", "Advanced"],
   Inicio: ["Inicio"], Configuración: ["Ajustes", "General"], "Ajustes IA": ["Ajustes", "Inteligencia artificial"],
@@ -202,7 +203,7 @@ try {
   if (await main.run("document.querySelector('.welcome') !== null")) {
     await main.shot("welcome-dark", 1280, 780, "dark");
     await main.shot("welcome-light", 1280, 780, "light");
-    await main.click("English");
+    await chooseEnglish(main);
     await until(() => main.run("document.querySelector('.onboarding') !== null"), "first-run setup");
     for (const theme of ["dark", "light"]) await main.shot(`onboarding-ai-${theme}`, 1280, 780, theme);
     await main.shot("onboarding-ai-min-dark", 460, 700, "dark");

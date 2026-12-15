@@ -17,7 +17,7 @@ The personal Windows build captures playback with WASAPI and transcribes locally
 ## Localization
 
 - Supported interface languages: English (`en`) and Spanish (`es`).
-- On first launch the user chooses a language; the choice is stored in WebView `localStorage` under `vozvi.ui.locale`. An invalid stored value triggers the selection screen again; missing translations fall back to English.
+- On first launch the user chooses and confirms a language. WebView `localStorage` records it under `vozvi.ui.locale` and records setup progress separately under `vozvi.ui.onboarding`. Relaunching resumes unfinished setup. A saved language without a setup record opens setup. An invalid language returns to the language picker.
 - A temporary language control stays on the main screen until the Settings screen (F4).
 - Strings live in `src/i18n/translations.ts`. The interface language is independent of the interview transcription language.
 

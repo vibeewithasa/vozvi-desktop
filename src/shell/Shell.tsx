@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { captureLabel, shortCaptureLabel, togglePause } from "../assistant/FloatingAssistant";
 import { LiveAssistant } from "../assistant/LiveAssistant";
 import { TestAi } from "../assistant/TestAi";
@@ -22,6 +22,7 @@ import { InstructionsView, instructionsTooLong } from "../views/InstructionsView
 import { SettingsView, type SettingsTab } from "../views/SettingsView";
 import { HomeSetup, type Go, type SendMode } from "./HomeSetup";
 import { Onboarding } from "./Onboarding";
+import { loadOnboardingProgress, saveOnboardingProgress, type OnboardingProgress } from "./onboardingProgress";
 import { SaveBar } from "./SaveBar";
 
 // Settings is the one secondary destination: the AI connection, the engine and the window live there.
@@ -34,14 +35,22 @@ const SECTIONS = [
 ] as const satisfies readonly (readonly [string, MessageKey])[];
 type Section = (typeof SECTIONS)[number][0];
 
-export function Shell({ about, firstRun = false }: { about: ReactNode; firstRun?: boolean }) {
+export function Shell({ about, firstRun, choosingLanguage, onChooseLanguage }: {
+  about: ReactNode; firstRun: boolean; choosingLanguage: boolean; onChooseLanguage: () => void;
+}) {
   const { t } = useLocale();
   const privacy = usePrivacy();
   const store = useSettings();
   const library = useLibrary();
   const [section, setSection] = useState<Section>("home");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
-  const [onboarding, setOnboarding] = useState(firstRun);
+  const [onboardingProgress, setOnboardingProgress] = useState(loadOnboardingProgress);
+  const onboarding = onboardingProgress !== "complete";
+  const completingOnboarding = useRef(false);
+  const homeHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!onboarding && completingOnboarding.current) homeHeading.current?.focus();
+  }, [onboarding]);
   const [selection, setSelection] = useState<DeviceSelection>({ kind: "systemDefault" });
   const [capturing, setCapturing] = useState(false);
   const [chat, setChat] = useState<ChatGptView | null>(null);
@@ -120,10 +129,18 @@ export function Shell({ about, firstRun = false }: { about: ReactNode; firstRun?
       locked={inSession} lastTest={snapshot?.testAnswer ?? null} />
   );
 
-  if (onboarding && store.saved) {
+  const advanceOnboarding = (progress: OnboardingProgress) => {
+    saveOnboardingProgress(progress);
+    completingOnboarding.current = progress === "complete";
+    setOnboardingProgress(progress);
+  };
+
+  if (onboardingProgress !== "complete") {
     return (
       <Onboarding store={store} library={library} chat={chat} onChat={setChat} onChatBusy={setChatBusy} chatBusy={chatBusy}
-        lastTest={snapshot?.testAnswer ?? null} onDone={() => setOnboarding(false)} />
+        lastTest={snapshot?.testAnswer ?? null} choosingLanguage={choosingLanguage}
+        onChooseLanguage={onChooseLanguage} firstRun={firstRun} step={onboardingProgress}
+        onStepChange={advanceOnboarding} onDone={() => advanceOnboarding("complete")} />
     );
   }
 
@@ -157,7 +174,7 @@ export function Shell({ about, firstRun = false }: { about: ReactNode; firstRun?
         <main className="main">
         <div className="sheet">
         <div className="content">
-          <h1 className={section === "home" ? "visually-hidden" : "page-title"}>{t(SECTIONS.find(([id]) => id === section)![1])}</h1>
+          <h1 ref={homeHeading} tabIndex={-1} className={section === "home" ? "visually-hidden" : "page-title"}>{t(SECTIONS.find(([id]) => id === section)![1])}</h1>
           <StorageRecovery check={`${store.error}|${library.error}`} onRecovered={() => { store.load(); library.reload(); }} />
           {!store.draft && (store.error
             ? <button type="button" onClick={store.load}>{t("localRetry")}</button>

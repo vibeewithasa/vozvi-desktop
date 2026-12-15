@@ -158,14 +158,28 @@ export async function launch(exe, { settingsDir, models } = {}) {
   return { child, connect, close, scratch, settings, consoleErrors };
 }
 
+/** Also supports older executables that advanced as soon as a language button was pressed. */
+export async function chooseEnglish(main) {
+  if (await main.run("Boolean(document.querySelector('input[name=welcome-language]'))")) {
+    await main.choose("welcome-language", "en");
+    await main.click("Continue", ".welcome");
+  } else {
+    await main.click("English");
+  }
+}
+
 /** First run to the Home screen in English, with the AI left unconfigured unless `provider` is given. */
 export async function reachHome(main, provider) {
   await until(async () => (await main.text()).trim().length > 0, "first paint");
   if (await main.run("document.querySelector('.welcome') !== null")) {
-    await main.click("English");
+    await chooseEnglish(main);
     await until(() => main.run("document.querySelector('.onboarding') !== null"), "first-run setup");
+  }
+  if (await main.run("document.querySelector('.onboarding h1')?.textContent === 'Connect your AI'")) {
     await main.click("Skip for now");
-    await until(async () => (await main.text()).includes("Add your résumé"), "second step");
+    await until(async () => (await main.text()).includes("Add your résumé"), "profile step");
+  }
+  if (await main.run("document.querySelector('.onboarding h1')?.textContent === 'Add your résumé'")) {
     await main.click("Go to Home");
   }
   await until(() => main.run("document.querySelector('.sidebar') !== null"), "main application");

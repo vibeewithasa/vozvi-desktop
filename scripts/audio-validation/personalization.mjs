@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { makeDocx, makePdf } from "../../src/documents/fixtures.ts";
+import { reachHome } from "../ui-audit/harness.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const exe = resolve(root, process.argv[2] ?? "../dist-local/vozvi-desktop.exe");
@@ -286,14 +287,7 @@ async function launch() {
     return page;
   }
   const main = await connect();
-  await until(async () => (await main.text()).trim().length > 0, "first paint");
-  if (await main.run("document.querySelector('.welcome') !== null")) {
-    await main.click("English");
-    await until(() => main.run("document.querySelector('.onboarding') !== null"), "first-run setup");
-    await main.click("Skip for now");
-    await main.click("Go to Home");
-  }
-  await until(() => main.run("document.querySelector('.sidebar') !== null"), "main application");
+  await reachHome(main);
   return { main, connect, close, windowFlags };
 }
 

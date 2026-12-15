@@ -5,7 +5,7 @@
 /* global document, HTMLTextAreaElement */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, mockProvider, reachHome, until, wait } from "./harness.mjs";
+import { chooseEnglish, launch, mockProvider, reachHome, until, wait } from "./harness.mjs";
 import { auditPage } from "./layout-checks.mjs";
 
 const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
@@ -161,7 +161,7 @@ try {
   const ctx0 = { locale: "-", theme: "dark" };
   await first.theme("dark");
   await sweep(first, "welcome", [[460, 480], [640, 480], [1280, 720]], ctx0);
-  await first.click("English");
+  await chooseEnglish(first);
   await until(() => first.run("document.querySelector('.onboarding') !== null"), "first-run setup");
   await sweep(first, "onboarding-1", mainSizes, { locale: "en", theme: "dark" });
   await first.click("Skip for now");
