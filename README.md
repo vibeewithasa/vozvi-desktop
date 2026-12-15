@@ -4,7 +4,7 @@
 
 Vozvi explores a practical alternative to cloud-first speech assistants: process playback audio on the user's device, keep personal context under user control, and connect to an AI provider only when the user enables it. The project combines native Windows audio engineering, speech recognition, accessible desktop interfaces and privacy-aware AI workflows.
 
-> **Development preview (0.1.0).** The default branch contains the audio engineering foundation. The more advanced personal prototype is maintained separately and has not been merged or released. There is no public installer, production service or completed security audit. The repository is currently private; no open-source license has been adopted.
+> **Development preview (0.1.0).** The default branch contains the audio engineering foundation. The more advanced personal prototype is maintained separately and has not been merged or released. There is no public installer, production service or completed security audit. The repository is public and its default branch includes the GNU General Public License v3.0. Publication does not imply distribution readiness.
 
 ## What makes Vozvi different?
 
@@ -56,7 +56,7 @@ Native Rust services
 | Tooling | pnpm, Vitest, ESLint, Cargo, GitHub Actions |
 | Target platform | Windows 11 x64 |
 
-The separate [Vozvi API](https://github.com/vibeewithasa/vozvi-api) is an ASP.NET Core / .NET 10 foundation for future account and configuration services. PostgreSQL and identity integration are planned, not deployed. The personal prototype does not require a deployed Vozvi backend.
+Vozvi is currently a standalone Windows desktop project. A separate backend experiment is outside the active scope; no Vozvi-hosted service is required.
 
 ## Getting started (default branch)
 
@@ -67,7 +67,7 @@ The separate [Vozvi API](https://github.com/vibeewithasa/vozvi-api) is an ASP.NE
 - Rust stable with the `x86_64-pc-windows-msvc` target.
 - Visual Studio Build Tools with Desktop C++ and the Windows SDK.
 
-With repository access, clone and run:
+Clone and run:
 
 ```powershell
 git clone https://github.com/vibeewithasa/vozvi-desktop.git
@@ -107,7 +107,7 @@ The repository includes a Windows CI workflow. Commands above describe the defau
 2. **Audio validation:** authorized real-call coverage and recovery checks (not complete).
 3. **Personal prototype:** local STT, AI responses, contextual documents and session UX (experimental, separate branch).
 4. **Hardening:** reproducible builds, broader hardware and accessibility checks, provider compatibility, privacy review and security remediation.
-5. **Distribution and collaboration:** license decision, publication review and documented release process; no dates or commitments implied.
+5. **Distribution and collaboration:** third-party license review, community collaboration and documented release process; no dates or commitments implied.
 
 ## Documentation
 
@@ -131,6 +131,6 @@ Maintained by [Asahel Valdez (@vibeewithasa)](https://github.com/vibeewithasa). 
 
 ## License
 
-No open-source license has been selected. Repository access does not grant general permission to redistribute or relicense the code. A license and dependency review are required before describing Vozvi as open source.
+Vozvi Desktop is licensed under the [GNU General Public License, version 3](LICENSE). Third-party components retain their respective licenses and notices. Dependency and redistribution review is still required before releasing packaged binaries.
 
 Vozvi is an independent project; references to third-party products identify technologies or integrations, not affiliation or endorsement.
