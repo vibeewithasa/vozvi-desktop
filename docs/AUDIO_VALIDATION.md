@@ -144,7 +144,7 @@ Steps 2 to 5 and 8 were run (see above). Steps 6 and 7 (C01/C02b and P01b) remai
 Open the release exe only through `observer.mjs` so counters are recorded without touching the app:
 
 ```text
-node scripts/audio-validation/observer.mjs src-tauri/target/release/vozvi-desktop.exe <output-prefix>
+node scripts/audio-validation/observer.mjs ../dist-local/vozvi-desktop.exe <output-prefix>
 ```
 
 1. Note and keep the current Windows default output and communications default (Settings → System → Sound). Restore them at the end.

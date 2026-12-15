@@ -17,6 +17,7 @@ export type CaptureState =
   | "error";
 
 export type CaptureErrorCode =
+  | "speechModel"
   | "alreadyRunning"
   | "noDefaultDevice"
   | "endpointUnavailable"
@@ -134,8 +135,8 @@ export type CaptureStatus = {
   deviceMonitor: boolean;
 };
 
-export const startCapture = (selection: DeviceSelection) =>
-  invoke<CaptureStatus>("start_capture", { selection });
+export const startCapture = (selection: DeviceSelection, assist = false) =>
+  invoke<CaptureStatus>("start_capture", assist ? { selection, assist } : { selection });
 
 export const pauseCapture = () => invoke<CaptureStatus>("pause_capture");
 
@@ -146,6 +147,7 @@ export const stopCapture = () => invoke<CaptureStatus>("stop_capture");
 export const captureStatus = () => invoke<CaptureStatus>("capture_status");
 
 const KNOWN_CODES: CaptureErrorCode[] = [
+  "speechModel",
   "alreadyRunning",
   "noDefaultDevice",
   "endpointUnavailable",

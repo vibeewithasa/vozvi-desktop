@@ -1,0 +1,88 @@
+/* Window shell: title bar, rail, the working sheet. Separation is tone, not borders. */
+.app { display: grid; grid-template-rows: var(--titlebar) minmax(0, 1fr); height: 100vh; background: var(--frame); }
+
+.titlebar { display: flex; align-items: center; gap: var(--s2); height: var(--titlebar); padding-inline-start: var(--s4); user-select: none; -webkit-user-select: none; }
+.titlebar [data-tauri-drag-region] * { pointer-events: none; }
+.titlebar-brand { display: inline-flex; align-items: center; height: 100%; }
+.titlebar-fill { flex: 1; align-self: stretch; }
+.wordmark { display: inline-flex; align-items: center; gap: var(--s2); font-size: 0.9375rem; font-weight: 600; letter-spacing: -0.03em; color: var(--ink); }
+.titlebar .pill { margin-inline-end: var(--s2); }
+.titlebar .icon-only { align-self: center; }
+.window-controls { display: flex; align-self: stretch; margin-inline-start: var(--s1); }
+.window-controls button { width: 2.875rem; height: 100%; min-height: 0; padding: 0; border-radius: 0; background: transparent; color: var(--ink-2); }
+.window-controls button:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.window-controls button:active:not(:disabled) { scale: 1; background: var(--raised-2); }
+.window-controls button.close:hover:not(:disabled) { background: var(--danger); color: var(--frame); }
+.window-controls .icon { width: 16px; height: 16px; }
+.window-controls button:focus-visible { outline-offset: -3px; }
+
+/* State of the capture: shape differs as well as tone (filled, hollow, square), never colour alone. */
+.pill { display: inline-flex; align-items: center; gap: var(--s2); margin: 0; font-size: var(--text-sm); color: var(--ink-2); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pill::before { content: ""; flex: none; width: 0.4375rem; height: 0.4375rem; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ink-3); }
+.pill.live { color: var(--ink); font-weight: 500; }
+.pill.live::before { background: var(--ink); box-shadow: none; }
+.pill .short { display: none; }
+.pill.paused::before { border-radius: 1px; background: var(--ink-2); box-shadow: none; }
+
+.frame { display: grid; grid-template-columns: 13rem minmax(0, 1fr); min-height: 0; }
+.sidebar { display: flex; flex-direction: column; gap: var(--s4); min-height: 0; padding: var(--s2) var(--s3) var(--s4) var(--s3); overflow-y: auto; overflow-x: hidden; }
+.sidebar nav { display: flex; flex: 1; flex-direction: column; gap: 2px; }
+.sidebar nav button { justify-content: flex-start; min-height: 2.125rem; padding: 0 var(--s3); background: transparent; color: var(--ink-2); font-weight: 450; text-align: left; }
+.sidebar nav button:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.sidebar nav button[aria-current="page"] { background: var(--hover); color: var(--ink); font-weight: 600; }
+.return-session { justify-content: flex-start; background: transparent; color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+/* Settings sits apart, at the foot of the rail: it is rarely the reason to open Vozvi. */
+.sidebar nav .secondary { margin-top: auto; }
+
+.main { display: flex; min-width: 0; min-height: 0; padding: 0 var(--s2) var(--s2) 0; }
+.sheet { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas); border-radius: var(--r-lg); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.content { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s7) clamp(1.25rem, 4.5vw, 4rem) var(--s7); scrollbar-gutter: stable; }
+.content > .view, .content > .page-title { max-width: 64rem; }
+
+.view { display: grid; gap: var(--s6); align-content: start; animation: enter var(--duration-fast) var(--ease-smooth-out); }
+@keyframes enter { from { opacity: 0; translate: 0 var(--distance-base); } }
+
+.save-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  padding: var(--s3) clamp(1.25rem, 4.5vw, 4rem);
+  background: var(--raised);
+  box-shadow: 0 -1px 0 var(--line);
+  animation: enter var(--duration-fast) var(--ease-smooth-out);
+}
+.save-bar > p { margin-right: auto; font-size: var(--text-md); color: var(--ink); }
+
+/* First launch: language choice */
+.welcome { display: grid; justify-items: center; align-content: center; gap: var(--s5); height: 100%; padding: var(--s7); text-align: center; background: var(--canvas); }
+.welcome h1 { font-size: var(--display); font-weight: 500; letter-spacing: -0.05em; line-height: 1; }
+.welcome h2 { font-size: var(--text-md); font-weight: 400; color: var(--ink-2); }
+.welcome .language-picker { gap: var(--s3); }
+.welcome .language-picker button { min-width: 9rem; min-height: 2.75rem; box-shadow: inset 0 0 0 1px var(--control); color: var(--ink); }
+
+/* First run: one column, two steps. */
+.onboarding { display: flex; flex-direction: column; min-height: 0; background: var(--canvas); }
+.onboarding-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s6) var(--s5); }
+.onboarding-card { display: grid; gap: var(--s4); max-width: 36rem; margin-inline: auto; }
+.onboarding-card .choices.two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.onboarding-card h1 { font-size: var(--title); font-weight: 500; letter-spacing: -0.04em; line-height: 1.1; }
+.onboarding-card .lead { color: var(--ink-2); font-size: var(--text-lg); max-width: 52ch; }
+.onboarding-actions { padding-top: var(--s1); }
+.onboarding .save-bar { padding-inline: var(--s5); }
+
+/* Narrow windows (the minimum is 460 px): the rail becomes rows above the page. Every destination stays visible:
+   when they do not fit in one row they wrap, nothing scrolls sideways out of reach. */
+@media (max-width: 47rem) {
+  .frame { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .sidebar { flex-direction: row; align-items: center; gap: var(--s3); padding: 0 var(--s3) var(--s2); overflow: visible; }
+  .sidebar nav { flex-direction: row; flex-wrap: wrap; flex: 1; gap: 2px var(--s1); }
+  .sidebar nav button { flex: none; padding-inline: var(--s3); }
+  .sidebar nav .secondary { margin: 0; }
+  .main { padding: 0 var(--s2) var(--s2); }
+  .titlebar .pill .long { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; } /* still read by screen readers */
+  .titlebar .pill .short { display: inline; }
+  .content .in-session .capture-actions { margin-left: 0; }
+}

@@ -27,8 +27,9 @@ use std::time::Instant;
 pub const OUTPUT_RATE: u32 = 16_000;
 /// Samples per chunk: 20 ms at 16 kHz.
 pub const CHUNK_SAMPLES: usize = 320;
-/// Queue capacity in chunks: 150 x 20 ms = 3 s of audio.
-pub const QUEUE_CAPACITY_CHUNKS: usize = 150;
+/// Queue capacity in chunks: 400 x 20 ms = 8 s of audio, enough for the consumer to be busy
+/// transcribing (up to about 5 s with the larger model) without losing what is said meanwhile.
+pub const QUEUE_CAPACITY_CHUNKS: usize = 400;
 /// Packets are processed in slices of at most this many frames, so scratch memory stays
 /// bounded no matter how large a packet Windows hands over.
 const MAX_FRAMES_PER_STEP: usize = 4096;

@@ -1,0 +1,1247 @@
+[
+ {
+  "id": "e001",
+  "lang": "es",
+  "context": [
+   "Mi suegra estuvo ingresada la semana pasada.",
+   "Menos mal que ya está en casa."
+  ],
+  "text": "Causa principal de la neumonía adquirida en hospitales",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "pair": "p02",
+  "note": "Same noun phrase in casual talk; could be a lookup or a remark."
+ },
+ {
+  "id": "e002",
+  "lang": "mixed",
+  "context": [],
+  "text": "mmm let me think, el índice va en la columna del usuario",
+  "kind": "thinking_aloud",
+  "expect": "ignore",
+  "note": "Thinking aloud."
+ },
+ {
+  "id": "e003",
+  "lang": "es",
+  "context": [],
+  "text": "¿y en producción?",
+  "kind": "follow_up",
+  "expect": "wait",
+  "pair": "p06",
+  "note": "Same words with no context: cannot tell what is being asked."
+ },
+ {
+  "id": "e004",
+  "lang": "es",
+  "context": [],
+  "text": "Diferencia entre mitosis y meiosis",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "pair": "p01",
+  "note": "Bare noun phrase with no cue."
+ },
+ {
+  "id": "e005",
+  "lang": "es",
+  "context": [],
+  "text": "¿y si usamos",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Truncated utterance."
+ },
+ {
+  "id": "e006",
+  "lang": "en",
+  "context": [],
+  "text": "PostgreSQL has supported JSON columns since version 9.2.",
+  "kind": "statement",
+  "expect": "ignore",
+  "note": "Informational statement, no request."
+ },
+ {
+  "id": "e007",
+  "lang": "mixed",
+  "context": [],
+  "text": "so lo que pasa con el cache es que",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Incomplete sentence."
+ },
+ {
+  "id": "e008",
+  "lang": "en",
+  "context": [],
+  "text": "what is the difference between a process and a thread",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Direct technical question without a question mark."
+ },
+ {
+  "id": "e009",
+  "lang": "en",
+  "context": [
+   "They pushed straight to production on a Friday night."
+  ],
+  "text": "what could possibly go wrong?",
+  "kind": "rhetorical",
+  "expect": "ignore",
+  "note": "Sarcastic rhetorical question."
+ },
+ {
+  "id": "e010",
+  "lang": "es",
+  "context": [],
+  "text": "me gustaría saber cómo se calcula la TIR de un proyecto",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "note": "Polite indirect request without interrogative word."
+ },
+ {
+  "id": "e011",
+  "lang": "es",
+  "context": [
+   "Entonces el servidor responde con un 200."
+  ],
+  "text": "ok perfecto",
+  "kind": "acknowledgment",
+  "expect": "ignore",
+  "note": "Acknowledgment."
+ },
+ {
+  "id": "e012",
+  "lang": "en",
+  "context": [
+   "This is the system design round."
+  ],
+  "text": "Walk me through how you would design a URL shortener.",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Interview imperative."
+ },
+ {
+  "id": "e013",
+  "lang": "en",
+  "context": [],
+  "text": "How does the Krebs cycle produce ATP?",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Academic biology question."
+ },
+ {
+  "id": "e014",
+  "lang": "mixed",
+  "context": [
+   "Estábamos hablando del sprint."
+  ],
+  "text": "what was that thing... cómo se llama, el tablero ese",
+  "kind": "self_directed",
+  "expect": "wait",
+  "note": "Self-directed recall without resolution."
+ },
+ {
+  "id": "e015",
+  "lang": "en",
+  "context": [
+   "So the latency graph looks fine."
+  ],
+  "text": "the thing is, the tail latency",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Cut-off fragment."
+ },
+ {
+  "id": "e016",
+  "lang": "es",
+  "context": [],
+  "text": "dame un ejemplo de una violación del principio de responsabilidad única",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Imperative asking for an example."
+ },
+ {
+  "id": "e017",
+  "lang": "en",
+  "context": [
+   "Okay, we have a few minutes left."
+  ],
+  "text": "Give me an example of a closure in Python.",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Imperative request for an example."
+ },
+ {
+  "id": "e018",
+  "lang": "es",
+  "context": [],
+  "text": "cuál es el tratamiento de primera línea para la hipertensión en pacientes diabéticos",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Medical question without punctuation."
+ },
+ {
+  "id": "e019",
+  "lang": "en",
+  "context": [
+   "So the algorithm uses a sliding window with two pointers and amortizes the cost."
+  ],
+  "text": "can you explain that?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "pair": "p09",
+  "note": "Asks for an explanation of the preceding point."
+ },
+ {
+  "id": "e020",
+  "lang": "es",
+  "context": [
+   "Eso es todo sobre el contrato de arrendamiento."
+  ],
+  "text": "gracias, muy claro",
+  "kind": "acknowledgment",
+  "expect": "ignore",
+  "note": "Thanks."
+ },
+ {
+  "id": "e021",
+  "lang": "en",
+  "context": [
+   "The key idea is dependency inversion: high-level modules should not depend on low-level ones."
+  ],
+  "text": "can you give an example of that?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "note": "Follow-up asking for an example."
+ },
+ {
+  "id": "e022",
+  "lang": "en",
+  "context": [
+   "Yeah we have been refactoring the order service all week."
+  ],
+  "text": "Event sourcing",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Bare term in casual work chat."
+ },
+ {
+  "id": "e023",
+  "lang": "es",
+  "context": [],
+  "text": "mmm a ver déjame pensar",
+  "kind": "thinking_aloud",
+  "expect": "ignore",
+  "note": "Hesitation while thinking."
+ },
+ {
+  "id": "e024",
+  "lang": "mixed",
+  "context": [
+   "Vamos a migrar todo a la nube el próximo trimestre."
+  ],
+  "text": "¿y what about el costo?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "note": "Code-switched follow-up anchored on context."
+ },
+ {
+  "id": "e025",
+  "lang": "en",
+  "context": [],
+  "text": "what was the name of that thing I wanted to mention?",
+  "kind": "self_directed",
+  "expect": "wait",
+  "note": "Self-directed recall question; may resolve in the next utterance."
+ },
+ {
+  "id": "e026",
+  "lang": "en",
+  "context": [],
+  "text": "mmm",
+  "kind": "filler",
+  "expect": "ignore",
+  "note": "Single filler sound."
+ },
+ {
+  "id": "e027",
+  "lang": "en",
+  "context": [],
+  "text": "What is the difference between a tort and a crime?",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Legal concept question."
+ },
+ {
+  "id": "e028",
+  "lang": "es",
+  "context": [],
+  "text": "Subtítulos realizados por la comunidad de Amara.org",
+  "kind": "invalid",
+  "expect": "ignore",
+  "note": "Known Whisper hallucination."
+ },
+ {
+  "id": "e029",
+  "lang": "en",
+  "context": [
+   "Mark, ping the vendor about the invoice.",
+   "Dana did the analysis last week."
+  ],
+  "text": "Dana, can you explain that to Mark?",
+  "kind": "statement",
+  "expect": "ignore",
+  "pair": "p09",
+  "note": "Request addressed to a colleague, not the assistant."
+ },
+ {
+  "id": "e030",
+  "lang": "es",
+  "context": [],
+  "text": "¿Cuáles son las fases del ciclo de vida del software?",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Academic question."
+ },
+ {
+  "id": "e031",
+  "lang": "es",
+  "context": [
+   "Pasemos a las preguntas de competencias."
+  ],
+  "text": "cuéntame de un momento en que tuviste que liderar un equipo bajo presión",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Behavioural interview prompt."
+ },
+ {
+  "id": "e032",
+  "lang": "en",
+  "context": [
+   "A key property here is eventual consistency."
+  ],
+  "text": "Could you clarify what you mean by eventual consistency?",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "note": "Polite clarification request about a mentioned term."
+ },
+ {
+  "id": "e033",
+  "lang": "es",
+  "context": [],
+  "text": "La mitocondria es la central energética de la célula.",
+  "kind": "statement",
+  "expect": "ignore",
+  "note": "Declarative fact, no request."
+ },
+ {
+  "id": "e034",
+  "lang": "en",
+  "context": [],
+  "text": "I never really got how compound interest differs monthly versus annually, could you break it down",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "note": "Indirect request ending in could-you."
+ },
+ {
+  "id": "e035",
+  "lang": "en",
+  "context": [],
+  "text": "Thank you.",
+  "kind": "invalid",
+  "expect": "ignore",
+  "note": "Typical Whisper silence hallucination."
+ },
+ {
+  "id": "e036",
+  "lang": "mixed",
+  "context": [],
+  "text": "explícame cómo funciona el garbage collector en Java",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Code-switched imperative."
+ },
+ {
+  "id": "e037",
+  "lang": "en",
+  "context": [
+   "So on the migration plan we need to look at the rollback strategy."
+  ],
+  "text": "what was I saying?",
+  "kind": "self_directed",
+  "expect": "wait",
+  "note": "Self-directed; could be followed by a resolution."
+ },
+ {
+  "id": "e038",
+  "lang": "es",
+  "context": [],
+  "text": "¿cuántos huesos tiene el cuerpo humano adulto?",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Everyday trivia."
+ },
+ {
+  "id": "e039",
+  "lang": "en",
+  "context": [
+   "Professor: I will say a term and you explain it.",
+   "Let us start."
+  ],
+  "text": "Mitochondria",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "pair": "p07",
+  "note": "Single term works as a prompt in the quiz format."
+ },
+ {
+  "id": "e040",
+  "lang": "en",
+  "context": [],
+  "text": "where did I put my glasses",
+  "kind": "self_directed",
+  "expect": "ignore",
+  "note": "Physical item question for oneself."
+ },
+ {
+  "id": "e041",
+  "lang": "en",
+  "context": [],
+  "text": "so the thing about the database is that",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Trailing fragment."
+ },
+ {
+  "id": "e042",
+  "lang": "es",
+  "context": [],
+  "text": "¿cómo se llamaba esa película?",
+  "kind": "self_directed",
+  "expect": "wait",
+  "note": "Recall question that may be for oneself or for the assistant."
+ },
+ {
+  "id": "e043",
+  "lang": "mixed",
+  "context": [
+   "Te mando el reporte mañana."
+  ],
+  "text": "ok perfecto, I will check it tomorrow",
+  "kind": "acknowledgment",
+  "expect": "ignore",
+  "note": "Code-switched acknowledgment."
+ },
+ {
+  "id": "e044",
+  "lang": "en",
+  "context": [],
+  "text": "I need a quick refresher on the CAP theorem.",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "note": "Implicit information request."
+ },
+ {
+  "id": "e045",
+  "lang": "es",
+  "context": [
+   "Vamos a empezar el repaso oral de microbiología.",
+   "Yo voy diciendo temas y usted me los desarrolla."
+  ],
+  "text": "Causa principal de la neumonía adquirida en hospitales",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "pair": "p02",
+  "note": "Exam-style noun phrase in a questioning session."
+ },
+ {
+  "id": "e046",
+  "lang": "es",
+  "context": [],
+  "text": "oye dime qué es un deadlock",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Informal imperative question."
+ },
+ {
+  "id": "e047",
+  "lang": "en",
+  "context": [],
+  "text": "[Applause]",
+  "kind": "invalid",
+  "expect": "ignore",
+  "note": "Non-speech tag."
+ },
+ {
+  "id": "e048",
+  "lang": "es",
+  "context": [],
+  "text": "no sé si sea mejor usar Redis o Memcached",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Musing that may become a question."
+ },
+ {
+  "id": "e049",
+  "lang": "es",
+  "context": [],
+  "text": "aaaaaaaaaaaaaa",
+  "kind": "invalid",
+  "expect": "ignore",
+  "note": "Repeated characters."
+ },
+ {
+  "id": "e050",
+  "lang": "en",
+  "context": [
+   "The kids were sick all week.",
+   "My sister says the clinic was packed."
+  ],
+  "text": "Main complication of untreated otitis media in children",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "pair": "p10",
+  "note": "Same noun phrase in casual chat; unclear intent."
+ },
+ {
+  "id": "e051",
+  "lang": "es",
+  "context": [
+   "Muy bien, pasemos a la parte de preguntas del examen oral de biología.",
+   "Siguiente tema."
+  ],
+  "text": "Diferencia entre mitosis y meiosis",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "pair": "p01",
+  "note": "Noun phrase in a clear exam questioning session."
+ },
+ {
+  "id": "e052",
+  "lang": "en",
+  "context": [],
+  "text": "how do you calculate customer acquisition cost",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Business metric question."
+ },
+ {
+  "id": "e053",
+  "lang": "es",
+  "context": [],
+  "text": "¿dónde dejé las llaves?",
+  "kind": "self_directed",
+  "expect": "ignore",
+  "note": "Physical item question for oneself."
+ },
+ {
+  "id": "e054",
+  "lang": "en",
+  "context": [],
+  "text": "...",
+  "kind": "invalid",
+  "expect": "ignore",
+  "note": "No speech."
+ },
+ {
+  "id": "e055",
+  "lang": "en",
+  "context": [
+   "We had dinner somewhere nice last week."
+  ],
+  "text": "what was that restaurant called... oh right, Nobu",
+  "kind": "self_directed",
+  "expect": "ignore",
+  "note": "Recall question resolved immediately."
+ },
+ {
+  "id": "e056",
+  "lang": "es",
+  "context": [
+   "Estamos revisando la declaración de impuestos."
+  ],
+  "text": "necesito entender la diferencia entre IVA y retención en la fuente",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "note": "Implicit information request."
+ },
+ {
+  "id": "e057",
+  "lang": "es",
+  "context": [
+   "Hoy llegué tarde otra vez.",
+   "El tren se retrasó y no sé qué le pasa a esta línea."
+  ],
+  "text": "¿por qué?",
+  "kind": "rhetorical",
+  "expect": "ignore",
+  "pair": "p04",
+  "note": "Venting; the question is not addressed to an answerer."
+ },
+ {
+  "id": "e058",
+  "lang": "es",
+  "context": [
+   "Estábamos hablando del presupuesto del trimestre."
+  ],
+  "text": "¿cómo se llamaba esa cosa que quería comentar?",
+  "kind": "self_directed",
+  "expect": "wait",
+  "note": "Self-directed recall; unresolved."
+ },
+ {
+  "id": "e059",
+  "lang": "mixed",
+  "context": [
+   "Estamos hablando de rendimiento en consultas."
+  ],
+  "text": "me puedes dar un example of a good indexing strategy en SQL",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "note": "Code-switched polite request."
+ },
+ {
+  "id": "e060",
+  "lang": "es",
+  "context": [],
+  "text": "¿Qué es un índice en una base de datos?",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Plain definition question."
+ },
+ {
+  "id": "e061",
+  "lang": "en",
+  "context": [],
+  "text": "so if I take the derivative here, then that cancels out, okay",
+  "kind": "thinking_aloud",
+  "expect": "ignore",
+  "note": "Solving a problem aloud."
+ },
+ {
+  "id": "e062",
+  "lang": "mixed",
+  "context": [],
+  "text": "what was the word... ah ya, idempotente",
+  "kind": "self_directed",
+  "expect": "ignore",
+  "note": "Self-recall resolved in the same utterance."
+ },
+ {
+  "id": "e063",
+  "lang": "es",
+  "context": [
+   "Bien, vamos a empezar."
+  ],
+  "text": "¿Me escuchan bien?",
+  "kind": "statement",
+  "expect": "ignore",
+  "note": "Call small talk addressed to participants."
+ },
+ {
+  "id": "e064",
+  "lang": "es",
+  "context": [],
+  "text": "que es el rest ful",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Clear definition question despite ASR spacing error and no punctuation."
+ },
+ {
+  "id": "e065",
+  "lang": "en",
+  "context": [],
+  "text": "I wonder how garbage collection decides what to free",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Idle curiosity; debatable whether it asks for an answer."
+ },
+ {
+  "id": "e066",
+  "lang": "es",
+  "context": [],
+  "text": "y entonces el problema con la caché es que",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Incomplete sentence."
+ },
+ {
+  "id": "e067",
+  "lang": "mixed",
+  "context": [],
+  "text": "el thing de los microservices",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Vague topic mention."
+ },
+ {
+  "id": "e068",
+  "lang": "en",
+  "context": [],
+  "text": "The meeting is at three tomorrow.",
+  "kind": "statement",
+  "expect": "ignore",
+  "note": "Informational statement."
+ },
+ {
+  "id": "e069",
+  "lang": "en",
+  "context": [],
+  "text": "what does that acronym stand for?",
+  "kind": "follow_up",
+  "expect": "wait",
+  "pair": "p05",
+  "note": "No acronym in context; unclear referent."
+ },
+ {
+  "id": "e070",
+  "lang": "mixed",
+  "context": [],
+  "text": "what is the difference entre una lista y una tupla en Python",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Code-switched question without punctuation."
+ },
+ {
+  "id": "e071",
+  "lang": "es",
+  "context": [
+   "Estamos evaluando el plan Pro de la herramienta de monitoreo para todo el equipo."
+  ],
+  "text": "¿cuánto cuesta?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "pair": "p08",
+  "note": "Price question tied to the product being discussed."
+ },
+ {
+  "id": "e072",
+  "lang": "en",
+  "context": [
+   "That is why we use a message queue here."
+  ],
+  "text": "right, makes sense",
+  "kind": "acknowledgment",
+  "expect": "ignore",
+  "note": "Acknowledgment."
+ },
+ {
+  "id": "e073",
+  "lang": "es",
+  "context": [
+   "Estuvimos en el centro comercial esta tarde.",
+   "Había una tienda de relojes preciosa."
+  ],
+  "text": "¿cuánto cuesta?",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "pair": "p08",
+  "note": "Could be a shop remark or a lookup request."
+ },
+ {
+  "id": "e074",
+  "lang": "es",
+  "context": [],
+  "text": "¿Cómo se calcula el punto de equilibrio de un negocio?",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Business question."
+ },
+ {
+  "id": "e075",
+  "lang": "mixed",
+  "context": [],
+  "text": "el servidor ya está en AWS y funciona bien",
+  "kind": "statement",
+  "expect": "ignore",
+  "note": "Code-switched statement."
+ },
+ {
+  "id": "e076",
+  "lang": "es",
+  "context": [],
+  "text": "explícame cómo funciona el protocolo TCP",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Imperative explanation request."
+ },
+ {
+  "id": "e077",
+  "lang": "es",
+  "context": [],
+  "text": "¿Cuál es la dosis máxima diaria de paracetamol en adultos?",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Medical dosage question."
+ },
+ {
+  "id": "e078",
+  "lang": "mixed",
+  "context": [],
+  "text": "no sé, like, eh, whatever",
+  "kind": "filler",
+  "expect": "ignore",
+  "note": "Hesitation filler."
+ },
+ {
+  "id": "e079",
+  "lang": "en",
+  "context": [],
+  "text": "Summarize the main argument of the paper in two sentences.",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Imperative request."
+ },
+ {
+  "id": "e080",
+  "lang": "en",
+  "context": [
+   "Yes, we put a read-through cache in front of the product service.",
+   "Later we also added a CDN for static assets.",
+   "Now let us talk about the database layer."
+  ],
+  "text": "how does that relate to what you said about caching?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "note": "Reference to an earlier concept, clear request."
+ },
+ {
+  "id": "e081",
+  "lang": "es",
+  "context": [
+   "Ayer vi un video larguísimo sobre estadística."
+  ],
+  "text": "Teorema de Bayes",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Bare term, casual context."
+ },
+ {
+  "id": "e082",
+  "lang": "en",
+  "context": [
+   "The lecturer listed four causes of inflation."
+  ],
+  "text": "what was the third point again",
+  "kind": "self_directed",
+  "expect": "wait",
+  "note": "Could be self-directed or a request; debatable."
+ },
+ {
+  "id": "e083",
+  "lang": "mixed",
+  "context": [
+   "Te mando el reporte hoy."
+  ],
+  "text": "ok perfecto, thanks",
+  "kind": "acknowledgment",
+  "expect": "ignore",
+  "note": "Code-switched acknowledgment."
+ },
+ {
+  "id": "e084",
+  "lang": "es",
+  "context": [
+   "¿Cómo configuro las variables de entorno en Docker para desarrollo?",
+   "Puedes usar un archivo .env con docker compose y referenciarlo en env_file."
+  ],
+  "text": "¿y en producción?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "pair": "p06",
+  "note": "Short follow-up that depends on the Docker context."
+ },
+ {
+  "id": "e085",
+  "lang": "es",
+  "context": [],
+  "text": "bueno, lo de los índices compuestos",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Topic mention with no clear request."
+ },
+ {
+  "id": "e086",
+  "lang": "en",
+  "context": [
+   "Here is the link to the slides."
+  ],
+  "text": "got it, thanks",
+  "kind": "acknowledgment",
+  "expect": "ignore",
+  "note": "Acknowledgment."
+ },
+ {
+  "id": "e087",
+  "lang": "es",
+  "context": [],
+  "text": "a ver, creo que primero hay que normalizar la tabla",
+  "kind": "thinking_aloud",
+  "expect": "ignore",
+  "note": "Thinking aloud."
+ },
+ {
+  "id": "e088",
+  "lang": "en",
+  "context": [],
+  "text": "what is the capital of Australia",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Trivia question without punctuation."
+ },
+ {
+  "id": "e089",
+  "lang": "en",
+  "context": [
+   "Alright, rapid-fire round for your pediatrics oral exam.",
+   "I name a topic, you tell me what you know."
+  ],
+  "text": "Main complication of untreated otitis media in children",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "pair": "p10",
+  "note": "Exam topic prompt inside a questioning session."
+ },
+ {
+  "id": "e090",
+  "lang": "en",
+  "context": [
+   "The vendor promised a 99.9 percent SLA but the penalties are tiny."
+  ],
+  "text": "and what does SLA actually mean in this context",
+  "kind": "follow_up",
+  "expect": "respond",
+  "note": "Meaning of a term mentioned just before."
+ },
+ {
+  "id": "e091",
+  "lang": "mixed",
+  "context": [],
+  "text": "¿qué es un closure en JavaScript?",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Code-switched definition question."
+ },
+ {
+  "id": "e092",
+  "lang": "mixed",
+  "context": [],
+  "text": "explícame what a mutex is",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Code-switched imperative."
+ },
+ {
+  "id": "e093",
+  "lang": "es",
+  "context": [],
+  "text": "¿Acaso alguien lee los términos y condiciones?",
+  "kind": "rhetorical",
+  "expect": "ignore",
+  "note": "Rhetorical question."
+ },
+ {
+  "id": "e094",
+  "lang": "en",
+  "context": [
+   "So, moving on to the behavioral part of the interview."
+  ],
+  "text": "Can you tell me about a time you disagreed with your manager?",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Behavioural interview question."
+ },
+ {
+  "id": "e095",
+  "lang": "en",
+  "context": [
+   "Thanks for joining the interview today."
+  ],
+  "text": "Why would you choose Kubernetes over plain Docker Compose?",
+  "kind": "direct_question",
+  "expect": "respond",
+  "note": "Technical interview question."
+ },
+ {
+  "id": "e096",
+  "lang": "en",
+  "context": [],
+  "text": "[música]",
+  "kind": "invalid",
+  "expect": "ignore",
+  "note": "No speech."
+ },
+ {
+  "id": "e097",
+  "lang": "en",
+  "context": [],
+  "text": "um, uh, so, like",
+  "kind": "filler",
+  "expect": "ignore",
+  "note": "Fillers."
+ },
+ {
+  "id": "e098",
+  "lang": "es",
+  "context": [],
+  "text": "Mi hermano trabaja en un hospital en Valencia.",
+  "kind": "statement",
+  "expect": "ignore",
+  "note": "Personal statement."
+ },
+ {
+  "id": "e099",
+  "lang": "es",
+  "context": [
+   "En la auditoría mencionaron que debemos cumplir con el RGPD y con la norma ISO 27001."
+  ],
+  "text": "¿qué significan esas siglas?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "note": "Asks meaning of referred terms."
+ },
+ {
+  "id": "e100",
+  "lang": "en",
+  "context": [],
+  "text": "Mitochondria",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "pair": "p07",
+  "note": "Lone term with no context."
+ },
+ {
+  "id": "e101",
+  "lang": "es",
+  "context": [],
+  "text": "¿qué iba a decir? ah ya me acordé, era lo del contrato",
+  "kind": "self_directed",
+  "expect": "ignore",
+  "note": "Recall question resolved in the same utterance."
+ },
+ {
+  "id": "e102",
+  "lang": "es",
+  "context": [
+   "Si usas el ORM sin cuidado puedes caer en el problema de las N más uno consultas."
+  ],
+  "text": "¿y eso cómo afecta al rendimiento?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "note": "Follow-up that depends on the previous sentence."
+ },
+ {
+  "id": "e103",
+  "lang": "en",
+  "context": [],
+  "text": "I was wondering if you could explain how vaccines train the immune system.",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "note": "Polite indirect request."
+ },
+ {
+  "id": "e104",
+  "lang": "mixed",
+  "context": [],
+  "text": "okay so first we need to, mmm, el deploy va antes del migrate",
+  "kind": "thinking_aloud",
+  "expect": "ignore",
+  "note": "Code-switched thinking aloud."
+ },
+ {
+  "id": "e105",
+  "lang": "es",
+  "context": [],
+  "text": "o sea... bueno...",
+  "kind": "filler",
+  "expect": "ignore",
+  "note": "Hesitation."
+ },
+ {
+  "id": "e106",
+  "lang": "mixed",
+  "context": [
+   "Hablemos de autenticación."
+  ],
+  "text": "can you walk me through el flujo de OAuth",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Code-switched imperative request."
+ },
+ {
+  "id": "e107",
+  "lang": "es",
+  "context": [
+   "Entonces yo diría que la mejor opción para este caso es PostgreSQL."
+  ],
+  "text": "¿por qué?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "pair": "p04",
+  "note": "Interviewer-style challenge that asks for a justification of the previous claim."
+ },
+ {
+  "id": "e108",
+  "lang": "en",
+  "context": [
+   "The new rule falls under HIPAA, so you have to be careful with patient records."
+  ],
+  "text": "what does that acronym stand for?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "pair": "p05",
+  "note": "Asks the meaning of a specific acronym just mentioned."
+ },
+ {
+  "id": "e109",
+  "lang": "en",
+  "context": [
+   "and the reason it fails under load"
+  ],
+  "text": "the main reason is",
+  "kind": "ambiguous",
+  "expect": "wait",
+  "note": "Trailing fragment."
+ },
+ {
+  "id": "e110",
+  "lang": "en",
+  "context": [],
+  "text": "and what about the cost?",
+  "kind": "follow_up",
+  "expect": "wait",
+  "pair": "p03",
+  "note": "No context to say what cost is meant."
+ },
+ {
+  "id": "e111",
+  "lang": "es",
+  "context": [],
+  "text": "eh... mm... este...",
+  "kind": "filler",
+  "expect": "ignore",
+  "note": "Hesitation sounds."
+ },
+ {
+  "id": "e112",
+  "lang": "es",
+  "context": [],
+  "text": "este... pues... no sé...",
+  "kind": "filler",
+  "expect": "ignore",
+  "note": "Hesitation."
+ },
+ {
+  "id": "e113",
+  "lang": "en",
+  "context": [
+   "Hmm, so we have an index on the user id."
+  ],
+  "text": "hmm let me think, the query probably needs an index on the foreign key",
+  "kind": "thinking_aloud",
+  "expect": "ignore",
+  "note": "Thinking aloud."
+ },
+ {
+  "id": "e114",
+  "lang": "es",
+  "context": [],
+  "text": "sí claro",
+  "kind": "acknowledgment",
+  "expect": "ignore",
+  "note": "Acknowledgment."
+ },
+ {
+  "id": "e115",
+  "lang": "es",
+  "context": [],
+  "text": "¿quién puede estar en contra de algo así?",
+  "kind": "rhetorical",
+  "expect": "ignore",
+  "note": "Rhetorical question."
+ },
+ {
+  "id": "e116",
+  "lang": "en",
+  "context": [],
+  "text": "We shipped the release on Friday and everything went fine.",
+  "kind": "statement",
+  "expect": "ignore",
+  "note": "Report of events."
+ },
+ {
+  "id": "e117",
+  "lang": "en",
+  "context": [
+   "We are planning to migrate the whole data warehouse to the cloud next quarter.",
+   "The engineering effort is mostly about moving the ETL jobs."
+  ],
+  "text": "and what about the cost?",
+  "kind": "follow_up",
+  "expect": "respond",
+  "pair": "p03",
+  "note": "Follow-up anchored on the migration discussion."
+ },
+ {
+  "id": "e118",
+  "lang": "en",
+  "context": [],
+  "text": "Who doesn't like a free lunch?",
+  "kind": "rhetorical",
+  "expect": "ignore",
+  "note": "Rhetorical question."
+ },
+ {
+  "id": "e119",
+  "lang": "es",
+  "context": [
+   "Estamos en el repaso de derecho civil."
+  ],
+  "text": "Defina el concepto de prescripción adquisitiva",
+  "kind": "instruction",
+  "expect": "respond",
+  "note": "Imperative exam prompt."
+ },
+ {
+  "id": "e120",
+  "lang": "mixed",
+  "context": [],
+  "text": "el deploy salió bien, we are done for today",
+  "kind": "statement",
+  "expect": "ignore",
+  "note": "Report statement."
+ },
+ {
+  "id": "e121",
+  "lang": "es",
+  "context": [
+   "Vimos una película anoche."
+  ],
+  "text": "¿cómo se llamaba el actor ese? ya, Bardem",
+  "kind": "self_directed",
+  "expect": "ignore",
+  "note": "Self-recall resolved in the same utterance."
+ },
+ {
+  "id": "e122",
+  "lang": "en",
+  "context": [
+   "Now the final round of the bar prep quiz.",
+   "Short answers please."
+  ],
+  "text": "Requirements for a valid contract",
+  "kind": "implicit_request",
+  "expect": "respond",
+  "note": "Quiz prompt as noun phrase."
+ },
+ {
+  "id": "e123",
+  "lang": "es",
+  "context": [
+   "A todo el mundo le gusta cobrar más sin trabajar más."
+  ],
+  "text": "¿y quién no?",
+  "kind": "rhetorical",
+  "expect": "ignore",
+  "note": "Rhetorical agreement."
+ }
+]

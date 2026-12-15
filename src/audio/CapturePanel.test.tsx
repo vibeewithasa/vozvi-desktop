@@ -491,12 +491,40 @@ describe("CapturePanel", () => {
       const onActive = vi.fn();
       await mount({}, onActive);
       await userEvent.click(button("Start capture"));
-      expect(screen.getByText("Starting capture…")).toBeTruthy();
-      expect(enabled("Start capture")).toBe(false);
+      // The press is answered at once: the status line and the button both say it is preparing.
+      expect(screen.getAllByText("Starting capture…")).toHaveLength(2);
+      expect(button("Starting capture…").disabled).toBe(true);
       expect(enabled("Stop capture")).toBe(true);
       expect(onActive).toHaveBeenLastCalledWith(true);
       gate.resolve(capturing(0, null));
       expect(await screen.findByText("Capturing the audio output")).toBeTruthy();
+    });
+
+    it("assist mode: authorizes on the press, shows preparing, offers Cancel start, and explains a slow start", async () => {
+      const gate = deferred<CaptureStatus>();
+      backend({ start_capture: () => gate.promise, capture_status: () => idle });
+      const onStart = vi.fn();
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+      render(
+        <LocaleProvider>
+          <CapturePanel selection={{ kind: "systemDefault" }} onActiveChange={() => {}} assist onStart={onStart} startNote="startAutoNote" />
+        </LocaleProvider>,
+      );
+      await waitFor(() => expect(enabled("Start assistance")).toBe(true));
+      // What starting authorizes is said before the press, next to the button.
+      expect(screen.getByText(/Starting authorizes automatic sending/)).toBeTruthy();
+      expect(onStart).not.toHaveBeenCalled();
+      await userEvent.click(button("Start assistance"));
+      expect(onStart).toHaveBeenCalledTimes(1);
+      expect(button("Starting capture…").getAttribute("aria-busy")).toBe("true");
+      expect(enabled("Cancel start")).toBe(true);
+      expect(screen.queryByText(/Starting authorizes automatic sending/)).toBeNull();
+      expect(screen.queryByText(/Preparing speech recognition/)).toBeNull();
+      // Only a start that is taking time gets the explanation; no progress is invented.
+      expect(await screen.findByText(/Preparing speech recognition/, {}, { timeout: 2500 })).toBeTruthy();
+      gate.resolve(capturing(0, null));
+      expect(await screen.findByText("Capturing the audio output")).toBeTruthy();
+      expect(screen.queryByText(/Preparing speech recognition/)).toBeNull();
     });
 
     it("lets Stop supersede a pending start without showing a stale error", async () => {
@@ -761,8 +789,8 @@ describe("CapturePanel", () => {
       await userEvent.click(button("Start capture"));
       await screen.findByText("Recovering the audio device…");
       phase = "recovered";
-      expect(await screen.findByText("Capturing the audio output", {}, { timeout: 3000 })).toBeTruthy();
-      expect(screen.getByText("Capture recovered. Audio before the interruption is not included.")).toBeTruthy();
+      expect(await screen.findByText("Capture recovered. Audio before the interruption is not included.", {}, { timeout: 3000 })).toBeTruthy();
+      expect(screen.getByText("Capturing the audio output")).toBeTruthy();
       expect(screen.getByText("Capturing from: Headset")).toBeTruthy();
       expect(screen.getByText("Automatic recoveries: 1")).toBeTruthy();
       expect(screen.getByText("Session 1, segment 2")).toBeTruthy();

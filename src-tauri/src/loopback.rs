@@ -128,6 +128,7 @@ pub enum CaptureState {
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorCode {
+    SpeechModel,
     AlreadyRunning,
     NoDefaultDevice,
     EndpointUnavailable,
@@ -543,8 +544,7 @@ impl CaptureController {
         }
     }
 
-    /// Replaces the consumer used by new segments (tests only).
-    #[cfg(test)]
+    /// Replaces the consumer used by new segments.
     pub(crate) fn with_consumers(mut self, consumers: Arc<ConsumerFactory>) -> Self {
         self.consumers = consumers;
         self
@@ -1907,7 +1907,7 @@ pub(crate) mod tests {
             (p.input_sample_rate, p.output_sample_rate),
             (48_000, 16_000)
         );
-        assert_eq!(p.queue_capacity, 150);
+        assert_eq!(p.queue_capacity, 400);
         assert!(p.chunks_produced >= p.chunks_consumed);
         assert_eq!(p.order_violations, 0);
         assert!(p.consumer_active);

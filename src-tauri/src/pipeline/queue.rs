@@ -7,7 +7,7 @@
 //! (`loss_before`), so lost audio is never presented as delivered. Sequence numbers keep
 //! increasing across drops, which lets the consumer detect gaps too.
 //!
-//! Memory bound: `capacity` chunks of `CHUNK_SAMPLES` f32 samples (150 x 1280 B = 187.5 KiB
+//! Memory bound: `capacity` chunks of `CHUNK_SAMPLES` f32 samples (400 x 1280 B = 500 KiB
 //! at the defaults). The queue is never resized.
 
 use serde::Serialize;
@@ -16,8 +16,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 /// One chunk of normalized mono audio. Contains audio: it never leaves the native layer.
-/// The metadata fields are the contract for the future STT consumer; the diagnostic consumer
-/// in this increment reads only some of them.
+/// The transcript consumer uses these fields to separate sessions and detect gaps.
 #[derive(Debug)]
 #[allow(dead_code)]
 pub struct AudioChunk {

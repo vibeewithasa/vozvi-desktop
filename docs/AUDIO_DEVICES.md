@@ -92,7 +92,7 @@ Loopback captures the **entire output mix** of the device: the interviewer, musi
 
 ## Manual Windows verification (F1-01 and F1-02)
 
-1. Build and run: `corepack pnpm tauri build --no-bundle`, then open `src-tauri\target\release\vozvi-desktop.exe`.
+1. Build and run: `powershell -File scripts\dev\vozvi.ps1 build -Variant vulkan -Publish`, then open `..\dist-local\vozvi-desktop.exe` (see [STORAGE.md](STORAGE.md)).
 2. The language buttons are at the top right, visible without scrolling at the default window size. The "Audio output" section lists your active playback devices; "System default" and "Windows communications default" name the current device for each role (they may differ), and the console default device also shows "(Windows default)".
 3. Choose another device, then return to "System default". Use the arrow keys on the radio group to confirm keyboard operation.
 4. Change the Windows default in Sound settings, press "Refresh devices" and confirm the label follows it.

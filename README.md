@@ -12,7 +12,7 @@ Vozvi desktop application: interview assistance through output-audio capture, lo
 
 ## Status
 
-Foundation (F0) is complete and F1-01 adds Windows audio **output device discovery and selection** F1-02 a **diagnostic WASAPI Loopback capture** with explicit start/stop (see [docs/AUDIO_DEVICES.md](docs/AUDIO_DEVICES.md)) and F1-03 a **bounded 16 kHz mono processing pipeline** (see [docs/AUDIO_PIPELINE.md](docs/AUDIO_PIPELINE.md)) next to the English/Spanish localization baseline. A single "Vozvi" window queries the Rust backend (`app_info`) and lists playback devices. The capture only reports counters: audio is never stored, uploaded or sent to the UI, and there is no STT, SQLite, AI connector or authentication. F1-04 to F1-06 are not implemented.
+The personal Windows build captures playback with WASAPI and transcribes locally with Whisper in Spanish or English. Choose between a Chat Completions connection and using an eligible ChatGPT plan. It supports optional professional and job context, custom presentation instructions, session memory and a floating response window. [Personalized local assistance](docs/PERSONALIZED_LOCAL_AI.md) · [Sign in with ChatGPT](docs/SIGN_IN_WITH_CHATGPT.md)
 
 ## Localization
 
@@ -45,12 +45,25 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 CI (`.github/workflows/ci.yml`) runs the same checks on a Windows runner for pull requests to `main`.
 
+### Local builds, models and the application folder
+
+Build, publish and check through `scripts\dev\vozvi.ps1` (see [Storage](docs/STORAGE.md)); it builds into `C:\Projects\Vozvi\gt`, not into this repository, and publishes to `C:\Projects\Vozvi\dist-local`. Run `dist-local\vozvi-desktop.exe` (Vulkan) or `dist-local\vozvi-desktop-cpu.exe`. The AI models live once in `dist-local\models` and are never downloaded automatically.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev\vozvi.ps1 storage
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev\vozvi.ps1 build -Variant vulkan -Publish
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev\clean.ps1          # dry run
+```
+
 ## Security notes
 
-- The Tauri CSP is currently `null` (not hardened). A restrictive CSP (`default-src 'self'`, `connect-src ipc: http://ipc.localhost`, plus a `devCsp` for Vite HMR) was tried in F0-04: the app rendered and IPC worked, but the language buttons stopped responding to clicks in the release build, and the cause was not diagnosed. Hardening must be resolved before any production release.
+- The release WebView uses a restrictive Content Security Policy that allows local app assets and Tauri IPC. Provider requests originate from the native connector. Settings and provider credentials are encrypted with Windows DPAPI.
 
 ## Documentation
 
+- [Storage](docs/STORAGE.md): folder layout, model search order, scripts, build profile, budget and retention.
+- [Responsive design, feedback and UX audit (P-LOCAL-10F)](docs/P-LOCAL-10F.md): window sizes, sending mode, Start feedback and the layout audit.
+- [Document library](docs/DOCUMENT_LIBRARY.md): imported documents, what is sent with a question, privacy controls and their limits.
 - [Architecture](docs/ARCHITECTURE.md): implemented versus planned, audio and privacy contract.
 - [Security](docs/SECURITY.md): known issues (including the CSP), data boundaries, acceptance criteria.
 - [Audio pipeline](docs/AUDIO_PIPELINE.md): normalization, resampling, bounded queue and consumer interface (F1-03).

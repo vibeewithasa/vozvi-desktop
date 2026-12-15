@@ -273,7 +273,7 @@ describe("OutputDevicePicker", () => {
     expect(await screen.findByRole("heading", { name: "Salida de audio" })).toBeTruthy();
     expect(await radio(/Speakers \(Predeterminado de Windows\)/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Actualizar dispositivos" })).toBeTruthy();
-    expect(screen.getByText(/No se está capturando audio/)).toBeTruthy();
+    expect(screen.getByText(/dispositivo de reproducción de Windows/)).toBeTruthy();
     expect(screen.getByText(/Las aplicaciones de reuniones no siempre usan/)).toBeTruthy();
     expect(await radio(/Predeterminado de comunicaciones de Windows/)).toBeTruthy();
   });

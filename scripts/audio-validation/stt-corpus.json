@@ -1,0 +1,541 @@
+{
+ "note": "References were fixed before any run. Audio is synthetic Windows SAPI speech (es-MX Sabina, en-US Zira), not a recording of a person. `say` holds the spoken form when it differs from the written reference; [1000] is a pause in milliseconds. P-LOCAL-07 adds the three questions reported from real use (group \"reported\", references copied verbatim from the report), spoken both as written and with phonetic spellings, plus music and variable noise. Earlier items are kept as the regression set.",
+ "glossary": "NestJS, Node.js, TypeScript, PostgreSQL, JWT, JWKS, OAuth, OpenID Connect, React, WebSockets, Docker, Kubernetes, Redis, Scrum",
+ "parts": [
+  {
+   "id": "part-api",
+   "lang": "es",
+   "say": "¿Cómo protegerías una a pe i con nest yei es"
+  },
+  {
+   "id": "part-tokens",
+   "lang": "es",
+   "say": "y cómo renovarías los tokens?"
+  },
+  {
+   "id": "part-injection",
+   "lang": "es",
+   "say": "¿Qué es la inyección de dependencias?"
+  },
+  {
+   "id": "part-open",
+   "lang": "es",
+   "say": "Quiero que me expliques cómo usarías Redis para"
+  },
+  {
+   "id": "part-sessions",
+   "lang": "es",
+   "say": "guardar las sesiones de los usuarios."
+  }
+ ],
+ "scenarios": [
+  {
+   "name": "full question",
+   "play": [
+    "es-reported-written"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "reported question",
+   "play": [
+    "es-reported-spoken"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "500 ms pause",
+   "play": [
+    "part-api",
+    500,
+    "part-tokens"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "1000 ms pause",
+   "play": [
+    "part-api",
+    1000,
+    "part-tokens"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "1500 ms pause",
+   "play": [
+    "part-api",
+    1500,
+    "part-tokens"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "unfinished, 2500 ms pause",
+   "play": [
+    "part-open",
+    2500,
+    "part-sessions"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "long pause",
+   "play": [
+    "part-api",
+    6000,
+    "part-tokens"
+   ],
+   "turns": 2
+  },
+  {
+   "name": "compound question",
+   "play": [
+    "es-compound"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "two independent questions",
+   "play": [
+    "part-injection",
+    6000,
+    "es-followup"
+   ],
+   "turns": 2
+  },
+  {
+   "name": "follow-up",
+   "play": [
+    "es-followup"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "request without question mark",
+   "play": [
+    "es-imperative"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "silence",
+   "play": [
+    "silence"
+   ],
+   "turns": 0
+  },
+  {
+   "name": "noise only",
+   "play": [
+    "noise-only"
+   ],
+   "turns": 0
+  },
+  {
+   "name": "question over noise",
+   "play": [
+    "es-reported-noisy"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "music only",
+   "play": [
+    "silence-music"
+   ],
+   "turns": 0
+  },
+  {
+   "name": "variable noise only",
+   "play": [
+    "silence-wobble"
+   ],
+   "turns": 0
+  },
+  {
+   "name": "question over music",
+   "play": [
+    "es-reported-music"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "question over variable noise",
+   "play": [
+    "es-reported-wobble"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "reported: full stack",
+   "play": [
+    "es-full-stack-spoken"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "reported: authentication",
+   "play": [
+    "es-authz-spoken"
+   ],
+   "turns": 1
+  },
+  {
+   "name": "reported: postgres",
+   "play": [
+    "es-postgres-spoken"
+   ],
+   "turns": 1
+  }
+ ],
+ "items": [
+  {
+   "id": "es-reported-spoken",
+   "lang": "es",
+   "reference": "¿Cómo implementarías un sistema de autenticación seguro usando JWT en una API con NestJS y cómo manejarías la expiración y renovación de tokens?",
+   "say": "¿Cómo implementarías un sistema de autenticación seguro usando yei doble u te en una a pe i con nest yei es y cómo manejarías la expiración y renovación de tokens?",
+   "terms": [
+    "JWT",
+    "API",
+    "NestJS",
+    "expiración",
+    "renovación",
+    "tokens"
+   ],
+   "group": "reported"
+  },
+  {
+   "id": "es-reported-written",
+   "lang": "es",
+   "reference": "¿Cómo implementarías un sistema de autenticación seguro usando JWT en una API con NestJS y cómo manejarías la expiración y renovación de tokens?",
+   "terms": [
+    "JWT",
+    "API",
+    "NestJS",
+    "expiración",
+    "renovación",
+    "tokens"
+   ],
+   "group": "reported"
+  },
+  {
+   "id": "es-reported-noisy",
+   "lang": "es",
+   "noise": 0.012,
+   "reference": "¿Cómo implementarías un sistema de autenticación seguro usando JWT en una API con NestJS y cómo manejarías la expiración y renovación de tokens?",
+   "say": "¿Cómo implementarías un sistema de autenticación seguro usando yei doble u te en una a pe i con nest yei es y cómo manejarías la expiración y renovación de tokens?",
+   "terms": [
+    "JWT",
+    "API",
+    "NestJS",
+    "expiración",
+    "renovación",
+    "tokens"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "es-websockets",
+   "lang": "es",
+   "reference": "¿Cuál es la diferencia entre una API REST y WebSockets?",
+   "say": "¿Cuál es la diferencia entre una a pe i rest y web sokets?",
+   "terms": [
+    "API",
+    "REST",
+    "WebSockets"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "es-oauth",
+   "lang": "es",
+   "reference": "¿Cómo configurarías OAuth y OpenID Connect con JWKS en una aplicación de React?",
+   "say": "¿Cómo configurarías ou auz y open ai di conect con yei doble u kei es en una aplicación de riact?",
+   "terms": [
+    "OAuth",
+    "OpenID Connect",
+    "JWKS",
+    "React"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "es-databases",
+   "lang": "es",
+   "reference": "¿Qué ventajas tiene PostgreSQL frente a MongoDB para manejar transacciones?",
+   "say": "¿Qué ventajas tiene post gres kiu el frente a mongo di bi para manejar transacciones?",
+   "terms": [
+    "PostgreSQL",
+    "MongoDB",
+    "transacciones"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "es-imperative",
+   "lang": "es",
+   "reference": "Háblame de tu experiencia con Docker, Kubernetes y Redis.",
+   "say": "Háblame de tu experiencia con dóquer, cubernetis y redis.",
+   "terms": [
+    "Docker",
+    "Kubernetes",
+    "Redis"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "es-compound",
+   "lang": "es",
+   "reference": "¿Cómo diseñarías una arquitectura de microservicios con Node.js y TypeScript, y qué harías para manejar errores y reintentos entre servicios?",
+   "say": "¿Cómo diseñarías una arquitectura de microservicios con noud yei es y taip script, y qué harías para manejar errores y reintentos entre servicios?",
+   "terms": [
+    "microservicios",
+    "Node.js",
+    "TypeScript",
+    "reintentos"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "es-followup",
+   "lang": "es",
+   "reference": "¿Y cómo lo probarías antes de llevarlo a producción?",
+   "terms": [
+    "probarías",
+    "producción"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "es-accounting",
+   "lang": "es",
+   "reference": "¿Cómo manejas la conciliación bancaria y el cierre contable en SAP?",
+   "say": "¿Cómo manejas la conciliación bancaria y el cierre contable en sap?",
+   "terms": [
+    "conciliación",
+    "contable",
+    "SAP"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "es-control-sgs",
+   "lang": "es",
+   "reference": "¿Qué certificación de calidad otorga la empresa SGS?",
+   "say": "¿Qué certificación de calidad otorga la empresa ese ge ese?",
+   "terms": [
+    "certificación",
+    "SGS"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "es-pause",
+   "lang": "es",
+   "reference": "¿Cómo protegerías una API con NestJS y cómo renovarías los tokens?",
+   "say": "¿Cómo protegerías una a pe i con nest yei es [1000] y cómo renovarías los tokens?",
+   "terms": [
+    "API",
+    "NestJS",
+    "tokens"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "en-nestjs",
+   "lang": "en",
+   "reference": "How would you secure a NestJS API with JWT and refresh tokens?",
+   "terms": [
+    "NestJS",
+    "API",
+    "JWT",
+    "refresh"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "en-oauth",
+   "lang": "en",
+   "reference": "Explain the difference between OAuth and OpenID Connect.",
+   "terms": [
+    "OAuth",
+    "OpenID Connect"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "en-ops",
+   "lang": "en",
+   "reference": "Tell me about your experience with Kubernetes and Redis.",
+   "terms": [
+    "Kubernetes",
+    "Redis"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "en-data",
+   "lang": "en",
+   "reference": "What is the trade-off between PostgreSQL and DynamoDB for event sourcing?",
+   "terms": [
+    "PostgreSQL",
+    "DynamoDB",
+    "event sourcing"
+   ],
+   "group": "regression"
+  },
+  {
+   "id": "silence",
+   "lang": "es",
+   "silence": 3.0,
+   "reference": "",
+   "terms": [],
+   "group": "regression"
+  },
+  {
+   "id": "noise-only",
+   "lang": "es",
+   "silence": 3.0,
+   "noise": 0.02,
+   "reference": "",
+   "terms": [],
+   "group": "regression"
+  },
+  {
+   "id": "es-full-stack-written",
+   "lang": "es",
+   "group": "reported",
+   "reference": "Perfecto, voy contigo. Primera pregunta: cuéntame de tu experiencia como Full Stack: ¿qué proyectos has hecho, qué tecnologías usaste y cuáles fueron tus responsabilidades principales?",
+   "terms": [
+    "Full Stack",
+    "proyectos",
+    "tecnologías",
+    "responsabilidades"
+   ]
+  },
+  {
+   "id": "es-full-stack-spoken",
+   "lang": "es",
+   "group": "reported",
+   "reference": "Perfecto, voy contigo. Primera pregunta: cuéntame de tu experiencia como Full Stack: ¿qué proyectos has hecho, qué tecnologías usaste y cuáles fueron tus responsabilidades principales?",
+   "say": "Perfecto, voy contigo. Primera pregunta: cuéntame de tu experiencia como ful stak: ¿qué proyectos has hecho, qué tecnologías usaste y cuáles fueron tus responsabilidades principales?",
+   "terms": [
+    "Full Stack",
+    "proyectos",
+    "tecnologías",
+    "responsabilidades"
+   ]
+  },
+  {
+   "id": "es-authz-written",
+   "lang": "es",
+   "group": "reported",
+   "reference": "Vale, aquí va otra. ¿Cuál es la diferencia entre autenticación y autorización, y cómo las implementarías en una API REST con NestJS y JWT?",
+   "terms": [
+    "autenticación",
+    "autorización",
+    "API REST",
+    "NestJS",
+    "JWT"
+   ]
+  },
+  {
+   "id": "es-authz-spoken",
+   "lang": "es",
+   "group": "reported",
+   "reference": "Vale, aquí va otra. ¿Cuál es la diferencia entre autenticación y autorización, y cómo las implementarías en una API REST con NestJS y JWT?",
+   "say": "Vale, aquí va otra. ¿Cuál es la diferencia entre autenticación y autorización, y cómo las implementarías en una a pe i rest con nest yei es y yei doble u te?",
+   "terms": [
+    "autenticación",
+    "autorización",
+    "API REST",
+    "NestJS",
+    "JWT"
+   ]
+  },
+  {
+   "id": "es-postgres-written",
+   "lang": "es",
+   "group": "reported",
+   "reference": "Entendido, sólo la pregunta. ¿Cómo optimizarías una consulta en PostgreSQL que está tardando demasiado en ejecutarse y qué herramientas usarías para detectar el problema?",
+   "terms": [
+    "optimizarías",
+    "consulta",
+    "PostgreSQL",
+    "herramientas",
+    "detectar"
+   ]
+  },
+  {
+   "id": "es-postgres-spoken",
+   "lang": "es",
+   "group": "reported",
+   "reference": "Entendido, sólo la pregunta. ¿Cómo optimizarías una consulta en PostgreSQL que está tardando demasiado en ejecutarse y qué herramientas usarías para detectar el problema?",
+   "say": "Entendido, sólo la pregunta. ¿Cómo optimizarías una consulta en post gres kiu el que está tardando demasiado en ejecutarse y qué herramientas usarías para detectar el problema?",
+   "terms": [
+    "optimizarías",
+    "consulta",
+    "PostgreSQL",
+    "herramientas",
+    "detectar"
+   ]
+  },
+  {
+   "id": "es-reported-music",
+   "lang": "es",
+   "group": "noise",
+   "music": 0.03,
+   "reference": "¿Cómo implementarías un sistema de autenticación seguro usando JWT en una API con NestJS y cómo manejarías la expiración y renovación de tokens?",
+   "say": "¿Cómo implementarías un sistema de autenticación seguro usando yei doble u te en una a pe i con nest yei es y cómo manejarías la expiración y renovación de tokens?",
+   "terms": [
+    "JWT",
+    "API",
+    "NestJS",
+    "expiración",
+    "renovación",
+    "tokens"
+   ]
+  },
+  {
+   "id": "es-reported-wobble",
+   "lang": "es",
+   "group": "noise",
+   "wobble": 0.02,
+   "reference": "¿Cómo implementarías un sistema de autenticación seguro usando JWT en una API con NestJS y cómo manejarías la expiración y renovación de tokens?",
+   "say": "¿Cómo implementarías un sistema de autenticación seguro usando yei doble u te en una a pe i con nest yei es y cómo manejarías la expiración y renovación de tokens?",
+   "terms": [
+    "JWT",
+    "API",
+    "NestJS",
+    "expiración",
+    "renovación",
+    "tokens"
+   ]
+  },
+  {
+   "id": "silence-music",
+   "lang": "es",
+   "group": "noise",
+   "silence": 3.0,
+   "music": 0.03,
+   "reference": "",
+   "terms": []
+  },
+  {
+   "id": "silence-wobble",
+   "lang": "es",
+   "group": "noise",
+   "silence": 3.0,
+   "wobble": 0.02,
+   "reference": "",
+   "terms": []
+  }
+ ],
+ "vocabularies": {
+  "none": "",
+  "list14": "NestJS, Node.js, TypeScript, PostgreSQL, JWT, JWKS, OAuth, OpenID Connect, React, WebSockets, Docker, Kubernetes, Redis, Scrum",
+  "list6": "NestJS, TypeScript, PostgreSQL, JWT, REST, Docker",
+  "sentence": "Entrevista técnica de desarrollo de software: NestJS, TypeScript, PostgreSQL, JWT, API REST, Docker, Kubernetes."
+ }
+}

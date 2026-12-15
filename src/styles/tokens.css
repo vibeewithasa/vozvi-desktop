@@ -1,0 +1,97 @@
+/*
+ * Vozvi Obsidian design tokens. One monochrome scale; the only hues are semantic (danger, warning).
+ * Dark is the default. The theme module sets data-theme on <html> ("dark" | "light") before the first paint.
+ * Hex values here are read by scripts/ui-audit/contrast.mjs.
+ */
+:root {
+  /* Type */
+  --font: "Geist", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: "Geist Mono", "Cascadia Mono", Consolas, monospace;
+  --text-xs: 0.75rem;     /* 12: metadata */
+  --text-sm: 0.8125rem;   /* 13: secondary */
+  --text-md: 0.875rem;    /* 14: interface */
+  --text-lg: 1.0625rem;   /* 17: reading */
+  --text-xl: 1.25rem;     /* 20: questions */
+  --title: clamp(1.75rem, 1.2rem + 1.6vw, 2.25rem);
+  --display: clamp(2.5rem, 1.2rem + 4.2vw, 4.25rem);
+
+  /* Space (4 px scale) */
+  --s1: 0.25rem; --s2: 0.5rem; --s3: 0.75rem; --s4: 1rem; --s5: 1.5rem; --s6: 2rem; --s7: 3rem; --s8: 4rem;
+
+  /* Shape */
+  --r-sm: 0.375rem;
+  --r-md: 0.625rem;
+  --r-lg: 0.875rem;
+  --r-full: 999px;
+
+  /* Motion (transitions.dev scale) */
+  --duration-quick: 150ms;
+  --duration-fast: 250ms;
+  --duration-medium: 350ms;
+  --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: ease-in-out;
+  --distance-base: 8px;
+  --blur-small: 2px;
+
+  --titlebar: 2.5rem;
+  color-scheme: dark;
+}
+
+:root, :root[data-theme="dark"] {
+  --frame: #09090b;          /* Obsidian: window frame, rail */
+  --canvas: #121214;         /* Canvas: the working sheet */
+  --raised: #18181b;         /* Carbon: fields, quiet fills */
+  --raised-2: #202023;       /* Surface: hover, selected, secondary buttons */
+  --thumb: #3a3a41;          /* the selected segment: clearly above every other surface */
+  --line: rgb(255 255 255 / 0.08);
+  --control: #71717a;        /* boundary of fields, switches, checkboxes (3:1 on the canvas) */
+  --ink: #fafafa;            /* primary text */
+  --ink-2: #b4b4bc;          /* secondary text */
+  --ink-3: #8f8f99;          /* metadata */
+  --accent: #fafafa;         /* the one primary action */
+  --accent-ink: #09090b;
+  --accent-hover: #e4e4e7;
+  --danger: #fca5a5;
+  --warn: #fcd34d;
+  --focus: #fafafa;
+  --hover: rgb(255 255 255 / 0.06);
+  --scrim: rgb(0 0 0 / 0.55);
+  /* Floating window material */
+  --glass: #121214;
+  --glass-line: rgb(255 255 255 / 0.14);
+  --float-shadow: 0 24px 60px rgb(0 0 0 / 0.45);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --frame: #e9e9ed;
+  --canvas: #fafafa;         /* Porcelain */
+  --raised: #ffffff;
+  --raised-2: #ededef;       /* secondary surface */
+  --thumb: #ffffff;
+  --line: rgb(9 9 11 / 0.09);
+  --control: #71717a;
+  --ink: #09090b;
+  --ink-2: #52525b;
+  --ink-3: #62626b;
+  --accent: #09090b;
+  --accent-ink: #fafafa;
+  --accent-hover: #27272a;
+  --danger: #b91c1c;
+  --warn: #92400e;
+  --focus: #09090b;
+  --hover: rgb(9 9 11 / 0.06);
+  --scrim: rgb(9 9 11 / 0.35);
+  --glass: #f4f4f6;
+  --glass-line: rgb(9 9 11 / 0.14);
+  --float-shadow: 0 24px 60px rgb(30 30 50 / 0.22);
+}
+
+/* Windows high contrast: the system palette replaces the monochrome scale. */
+@media (forced-colors: active) {
+  :root { --control: ButtonText; --focus: Highlight; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --duration-quick: 0ms; --duration-fast: 0ms; --duration-medium: 0ms; }
+}

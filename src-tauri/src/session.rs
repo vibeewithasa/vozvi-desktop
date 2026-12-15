@@ -501,7 +501,17 @@ impl SessionController {
     // ---- public operations ----
 
     /// Creates a new session and starts its first segment. Only allowed from idle.
+    #[cfg(test)]
     pub fn start(&self, selection: DeviceSelection) -> Result<SessionStatus, CaptureError> {
+        self.start_with(selection, |_| Ok(()), |_| {})
+    }
+
+    pub fn start_with(
+        &self,
+        selection: DeviceSelection,
+        prepare: impl FnOnce(u64) -> Result<(), CaptureError>,
+        commit: impl FnOnce(u64),
+    ) -> Result<SessionStatus, CaptureError> {
         let (epoch, spec) = {
             let mut c = lock(&self.core);
             self.refresh(&mut c);
@@ -514,6 +524,7 @@ impl SessionController {
                     "a capture session already exists",
                 ));
             }
+            prepare(c.next_session + 1)?;
             c.next_session += 1;
             let mut logical = Logical::new(c.next_session, selection.clone());
             let segment = logical.attempt();
@@ -530,9 +541,10 @@ impl SessionController {
             c.recovery = None;
             (c.epoch, spec)
         };
+        let session = spec.session;
         let segment = spec.segment;
         let res = self.engine.start_segment(spec).map(|_| segment);
-        self.finish(epoch, Op::Start, res)
+        self.finish(epoch, Op::Start, res, || commit(session))
     }
 
     /// Ends the current segment and releases its native resources. Audio still queued is
@@ -583,7 +595,7 @@ impl SessionController {
         } else {
             Err(shutdown_incomplete())
         };
-        self.finish(epoch, Op::Pause, res)
+        self.finish(epoch, Op::Pause, res, || {})
     }
 
     /// The second half of a pause that cancelled a recovery episode. The supervisor may still
@@ -672,19 +684,25 @@ impl SessionController {
         };
         let segment = spec.segment;
         let res = self.engine.start_segment(spec).map(|_| segment);
-        self.finish(epoch, Op::Resume, res)
+        self.finish(epoch, Op::Resume, res, || {})
     }
 
     /// Ends the session from any state. Waits (bounded) for native cleanup and only reports
     /// idle once it is verified; otherwise the state is `error` with cleanup pending.
     pub fn stop(&self) -> SessionStatus {
-        {
+        self.stop_with_session().0
+    }
+
+    /// Also returns the ID of the session being stopped for session-scoped assistance cleanup.
+    pub fn stop_with_session(&self) -> (SessionStatus, Option<u64>) {
+        let session = {
             let mut c = lock(&self.core);
+            let session = c.logical.as_ref().map(|logical| logical.id);
             match c.life {
-                SessionState::Idle => return self.status_locked(&mut c),
+                SessionState::Idle => return (self.status_locked(&mut c), session),
                 SessionState::Stopping => {
                     let mut c = self.wait_while(c, SessionState::Stopping);
-                    return self.status_locked(&mut c);
+                    return (self.status_locked(&mut c), session);
                 }
                 _ => {}
             }
@@ -694,7 +712,8 @@ impl SessionController {
             if let Some(l) = c.logical.as_mut() {
                 l.stop_active_clock();
             }
-        }
+            session
+        };
         let released = self.quiesce();
 
         let mut c = lock(&self.core);
@@ -712,7 +731,7 @@ impl SessionController {
         drop(c);
         self.changed.notify_all();
         self.wake.signal();
-        status
+        (status, session)
     }
 
     /// First half of application exit, cheap and non-blocking: from now on nothing may start
@@ -749,6 +768,20 @@ impl SessionController {
             monitor,
             supervisor,
         }
+    }
+
+    /// Reads lifecycle metadata without consuming the diagnostic peak readings.
+    pub fn with_assistance_state<T>(
+        &self,
+        inspect: impl FnOnce(SessionState, Option<(u64, u32)>) -> T,
+    ) -> T {
+        let c = lock(&self.core);
+        inspect(
+            c.life,
+            c.logical
+                .as_ref()
+                .map(|session| (session.id, session.last_segment)),
+        )
     }
 
     /// Current state and counters. Also reconciles with the engine, so a worker that ended
@@ -799,6 +832,7 @@ impl SessionController {
         epoch: u64,
         op: Op,
         res: Result<u32, CaptureError>,
+        commit_start: impl FnOnce(),
     ) -> Result<SessionStatus, CaptureError> {
         let mut c = lock(&self.core);
         self.refresh(&mut c);
@@ -817,6 +851,8 @@ impl SessionController {
         }
         let outcome = match (op, res) {
             (Op::Start, Ok(segment)) => {
+                // The conversation must belong to this session before polling or Stop can see it.
+                commit_start();
                 if let Some(l) = c.logical.as_mut() {
                     l.last_segment = segment;
                     l.active_since = Some(Instant::now());
@@ -1299,9 +1335,11 @@ fn supervisor_loop(weak: Weak<SessionController>, wake: Arc<Wake>) {
 
 /// Session controller wired to the real WASAPI backend and Core Audio probe (Windows only for
 /// real use). Start the notification monitor and attach it with `attach_monitor`.
-pub fn system_controller() -> Arc<SessionController> {
+pub fn system_controller(
+    consumers: Arc<crate::loopback::ConsumerFactory>,
+) -> Arc<SessionController> {
     SessionController::with_recovery(
-        crate::loopback::system_controller(),
+        crate::loopback::system_controller().with_consumers(consumers),
         Arc::new(SystemProbe),
         RecoveryPolicy::default(),
     )
@@ -1739,16 +1777,44 @@ mod tests {
     fn stop_during_startup_cancels_it_without_waiting_for_the_timeout() {
         let (b, _gate) = gated(true, false);
         let h = harness(vec![b]);
-        let starter = spawn(&h, |sc| sc.start(sel()));
+        let starter = spawn(&h, |sc| {
+            sc.start_with(sel(), |_| Ok(()), |_| panic!("cancelled start committed"))
+        });
         assert!(wait_until(|| state(&h) == SessionState::Starting));
         let began = Instant::now();
-        let s = h.sc.stop();
+        let (s, stopped) = h.sc.stop_with_session();
         assert!(began.elapsed() < Duration::from_secs(2));
+        assert!(stopped.is_some());
         assert_eq!(s.state, SessionState::Idle);
         assert!(s.session.is_none());
         assert!(starter.join().unwrap().is_err());
         assert_eq!(h.live.load(Ordering::SeqCst), 0);
         assert_eq!(h.sc.status().state, SessionState::Idle);
+    }
+
+    #[test]
+    fn start_commits_assistance_before_stop_can_take_the_session() {
+        let h = harness(vec![Behavior::Tick]);
+        let mut committed = None;
+        let start =
+            h.sc.start_with(
+                sel(),
+                |_| Ok(()),
+                |id| {
+                    assert!(matches!(
+                        h.sc.core.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    committed = Some(id);
+                },
+            )
+            .unwrap();
+        assert_eq!(start.state, SessionState::Capturing);
+        assert_eq!(committed, start.session.map(|session| session.id));
+
+        let (stopped, session) = h.sc.stop_with_session();
+        assert_eq!(stopped.state, SessionState::Idle);
+        assert_eq!(session, committed);
     }
 
     #[test]

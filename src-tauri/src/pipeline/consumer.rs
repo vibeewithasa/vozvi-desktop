@@ -1,9 +1,8 @@
 //! Consumer side of the audio queue.
 //!
-//! `ChunkConsumer` is the seam for the future STT stage: it receives each normalized chunk
-//! with its metadata (session, sequence number, sample rate, timing, discontinuity and loss
-//! markers). F1-03 only ships `DiscardConsumer`, a diagnostic consumer that checks ordering,
-//! counts what it sees and throws the audio away. It never logs, stores or forwards samples.
+//! `ChunkConsumer` receives normalized chunks with session, timing, discontinuity and loss
+//! markers. The diagnostic consumer counts chunks and discards samples. The assistance
+//! consumer uses the same hand-off for local transcription.
 
 use super::queue::{AudioChunk, ChunkQueue};
 use serde::Serialize;
@@ -22,9 +21,6 @@ use std::time::{Duration, Instant};
 pub struct CancelToken(Arc<AtomicBool>);
 
 impl CancelToken {
-    // Part of the consumer contract; the diagnostic consumer never blocks, so only a future
-    // STT consumer (and the tests) poll it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
@@ -38,11 +34,17 @@ pub trait ChunkConsumer: Send + 'static {
     /// Takes ownership of one chunk. Called in sequence order on the consumer thread. Must
     /// return promptly; see [`CancelToken`] for the cancellation contract.
     fn consume(&mut self, chunk: AudioChunk, cancel: &CancelToken);
+
+    fn idle(&mut self, _cancel: &CancelToken) {}
 }
 
 impl ChunkConsumer for Box<dyn ChunkConsumer> {
     fn consume(&mut self, chunk: AudioChunk, cancel: &CancelToken) {
         (**self).consume(chunk, cancel);
+    }
+
+    fn idle(&mut self, cancel: &CancelToken) {
+        (**self).idle(cancel);
     }
 }
 
@@ -155,7 +157,10 @@ impl ConsumerRunner {
                 while !s.load(Ordering::SeqCst) {
                     match q.pop() {
                         Some(chunk) => consumer.consume(chunk, &c),
-                        None => std::thread::sleep(IDLE_POLL),
+                        None => {
+                            consumer.idle(&c);
+                            std::thread::sleep(IDLE_POLL);
+                        }
                     }
                 }
             })?;

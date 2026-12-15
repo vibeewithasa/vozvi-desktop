@@ -21,11 +21,22 @@ Run commands from the repository root in Windows PowerShell. Use `corepack pnpm`
 
 **Automated in CI** (`.github/workflows/ci.yml`, Windows runner, pull requests to `main` and pushes to `main`): every command in the table above. The test suites are: Vitest, 79 tests (8 on localization: first launch, English, Spanish, persistence across remount, invalid stored value, runtime switching with the keyboard, localized error state, translation completeness), 23 on the output-device picker and 48 on the capture panel (including pause, resume, pending requests, reconciliation and accessibility); Rust, 189 unit tests (`app_info`, device selection logic, the audio pipeline: format decoding, downmix, resampling, bounded queue and consumer, the segment engine, and the session lifecycle with deterministic fake sources including race and unresponsive-worker cases, and device-change recovery against a controllable fake device world, native endpoint validation and the notification wake-up logic); four real-Windows tests (device enumeration, a one-second loopback start/stop, rejection of an input endpoint, and registration of the device monitor) are ignored by default and need no particular audio hardware to pass.
 
-**Local smoke test (manual, not in CI):** build the release binary and open `src-tauri/target/release/vozvi-desktop.exe`. During F0-03 and F0-04 this was also done with Windows UI Automation and real mouse clicks; that script is not committed, so there is no repeatable automated GUI test.
+**Local smoke test (manual, not in CI):** build the release binary and open `../dist-local/vozvi-desktop.exe` (built with `scripts/dev/vozvi.ps1 build -Variant vulkan -Publish`; see [STORAGE.md](STORAGE.md)). During F0-03 and F0-04 this was also done with Windows UI Automation and real mouse clicks; that script is not committed, so there is no repeatable automated GUI test.
 
 **Manual Windows UI verification:** use the checklist below, and the device-picker steps in [AUDIO_DEVICES.md](AUDIO_DEVICES.md#manual-windows-verification). The ignored real-Windows Rust test runs with `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored`.
 
 **Planned, not implemented:** audio hardware tests beyond the manual device-picker checks (device removal handling, mixed output, capture), STT accuracy and latency benchmarks (F0-07 defines the protocol), and release, installer and signing verification. No performance results exist.
+
+## Release validation scripts (P-LOCAL-10B)
+
+Details and results in [P-LOCAL-10B.md](P-LOCAL-10B.md). Run them on the executables in `dist-local`, not on a dev build. They are audible and take minutes each.
+
+- `node --experimental-strip-types scripts/audio-validation/personalization.mjs <exe>`: the native end-to-end run (windows, settings, documents, auto-send, streaming, revocation, isolation), with screenshots.
+- `node --experimental-strip-types scripts/audio-validation/session-load.mjs <exe> [cycles]`: start/stop cycles, then 300 synthetic exchanges against a mock provider, with memory, GPU, request and render measurements. A conversational test; it does not prove hours of capture.
+- `scripts/audio-validation/outro-clips.ps1` and the ignored `stt_outro_eval` test: the speech-recognition corpus used to remove the outro filter.
+- `node scripts/ui-audit/contrast.mjs`: WCAG contrast of every token pair.
+- `node --experimental-strip-types scripts/ui-audit/layout-audit.mjs <exe> <outDir> [--quick] [--shots]`: drives a compiled executable over WebView2 (isolated settings and a loopback provider) and checks every screen, popover, menu and dialog, plus the floating window at its sizes, for horizontal scroll, clipped or overflowing controls, overlaps and menus outside the window ([P-LOCAL-10F](P-LOCAL-10F.md)). `verify-start.mjs` and `verify-autosend.mjs` check Start feedback, Cancel start and the sending mode natively; `repro-*.mjs` measure the floating options menu and the Start timeline. Set `VOZVI_MODELS_DIR` to reuse the existing models.
+- `scripts/dev/clean.selftest.ps1`: `clean.ps1` against a sandbox; refuses to run its deletion checks while a build is running.
 
 ## Language selection checklist
 

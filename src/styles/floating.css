@@ -1,0 +1,114 @@
+/*
+ * The floating assistant. Its own object: a small instrument that is read at a glance during a call.
+ * The window is transparent and undecorated. Only the background is translucent (--float-alpha, set by
+ * floatingAppearance.ts); text, controls and the level line are always fully opaque. When Windows does
+ * not provide the backdrop, the alpha is 100 and this is simply a solid surface.
+ */
+html:has(.floating), html:has(.floating) body { background: transparent; }
+.floating {
+  --read: 0.96875rem;
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  background: color-mix(in srgb, var(--glass) calc(var(--float-alpha, 100) * 1%), transparent);
+  box-shadow: inset 0 0 0 1px var(--glass-line);
+  color: var(--ink);
+  overflow: hidden;
+}
+/* Transparent material: no blur, only the background lets the desktop through. A halo in the surface colour keeps
+   the opaque text legible over busy backgrounds, controls get their own fill, and the edge is drawn so the window
+   can still be found and resized at very low opacity. */
+:root[data-material="clear"] .floating { --ink-2: var(--ink); --ink-3: var(--ink); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 30%, transparent); text-shadow: 0 0 0.1rem var(--glass), 0 0 0.25rem var(--glass), 0 0 0.75rem var(--glass); }
+:root[data-material="clear"] .floating-head button, :root[data-material="clear"] .floating-foot button, :root[data-material="clear"] .stage-line.pending { background: color-mix(in srgb, var(--raised) 88%, transparent); text-shadow: none; }
+:root[data-material="clear"] .floating-foot button:hover:not(:disabled) { background: var(--raised-2); }
+.floating.text-large { --read: 1.1875rem; }
+.floating.text-larger { --read: 1.4375rem; }
+
+.floating-head { display: flex; align-items: center; gap: var(--s3); flex: none; height: 2.75rem; padding: 0 var(--s2) 0 var(--s4); user-select: none; -webkit-user-select: none; }
+.floating-head [data-tauri-drag-region] { pointer-events: auto; }
+.floating-head [data-tauri-drag-region] * { pointer-events: none; }
+.floating-brand { display: inline-flex; align-items: center; color: var(--ink-2); }
+/* The state is the one thing the header must always say: it keeps its words and gives way last. */
+.floating-head .pill { flex: 0 1 auto; margin: 0; font-size: var(--text-sm); }
+.head-tools { display: flex; align-items: center; flex: none; margin-inline-start: auto; }
+
+.floating .wave { flex: none; height: 1.25rem; width: auto; margin-inline: var(--s4); margin-bottom: var(--s2); }
+.floating .wave i { max-width: 2px; }
+
+.floating > [role="alert"] { margin: 0 var(--s4) var(--s2); }
+.floating .conversation.fill { flex: 1; min-height: 0; }
+.floating .chat-scroll { padding: var(--s1) var(--s2) 0 var(--s4); }
+.floating .exchanges { gap: 1.625rem; padding: var(--s2) 0 var(--s5); }
+.floating .exchange { gap: var(--s2); max-width: none; }
+/* In a call the answer is read, the question only recognised: the answer is the brightest and largest text. */
+.floating .bubble { gap: 0.1875rem; }
+.floating .bubble.question .bubble-meta { font-size: 0.6875rem; }
+.floating .question-text { font-size: var(--text-md); font-weight: 500; line-height: 1.4; letter-spacing: 0; color: var(--ink-2); }
+.floating .answer-content { font-size: var(--read); line-height: 1.55; gap: var(--s2); }
+.floating .bubble.answer .bubble-meta { font-size: 0.6875rem; }
+.floating .exchange:not(:last-child) .exchange-actions { opacity: 0; transition: opacity var(--duration-quick); }
+.floating .exchange:hover .exchange-actions, .floating .exchange:focus-within .exchange-actions { opacity: 1; }
+.floating .state.running { display: none; } /* the stage line below already says it is generating */
+.floating .exchange-actions { margin-inline-start: calc(var(--s2) * -1); }
+.floating .exchange-actions button { min-height: 1.5rem; padding: 0 var(--s2); }
+.floating .jump-latest { bottom: var(--s2); }
+
+.heard { flex: none; margin: 0; padding: var(--s1) var(--s4) 0; font-size: var(--text-xs); color: var(--ink-3); display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.heard.hearing { font-style: italic; color: var(--ink-2); }
+.heard span { font-weight: 600; font-style: normal; color: var(--ink-2); }
+.floating-status { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s4); padding: var(--s1) var(--s4) 0; font-size: var(--text-xs); color: var(--ink-3); }
+.floating-status .stage-line { padding: 0; }
+.send-mode { margin: 0; color: var(--ink-3); }
+.send-mode.on { color: var(--ink); }
+.stage-line { flex: none; margin: 0; padding: var(--s1) var(--s4) 0; display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--text-xs); color: var(--ink-3); }
+.stage-line::before { content: ""; width: 0.375rem; height: 0.375rem; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ink-3); flex: none; }
+.stage-line[data-stage="stageGenerating"]::before, .stage-line[data-stage="stageHearing"]::before { background: var(--ink); box-shadow: none; }
+.stage-line.pending { margin: var(--s1) var(--s3) 0; padding: var(--s2) var(--s3); font-size: var(--text-sm); color: var(--ink); background: var(--hover); border-radius: var(--r-md); }
+.stage-line.pending::before { background: var(--warn); box-shadow: none; }
+
+/* Pause and End as one flat bar: the first action is the safe one, the second the final one. */
+.floating-foot { display: grid; grid-template-columns: 1fr auto; gap: 2px; flex: none; padding: var(--s2) var(--s3) var(--s3); }
+.floating-foot .field-note { grid-column: 1 / -1; }
+.floating-foot button { min-height: 2.5rem; background: var(--hover); border-radius: var(--r-sm); box-shadow: none; }
+.floating-foot button:first-child { border-start-start-radius: var(--r-md); border-end-start-radius: var(--r-md); }
+.floating-foot button:nth-child(2) { border-start-end-radius: var(--r-md); border-end-end-radius: var(--r-md); }
+.floating-foot button:hover:not(:disabled) { background: var(--raised-2); }
+.floating-foot button.primary { background: var(--accent); color: var(--accent-ink); }
+.floating-foot button.danger:not(:disabled) { box-shadow: inset 0 0 0 1px var(--control); }
+
+/* Window options: an opaque panel, because it holds controls, not content */
+.options { position: relative; }
+.options-panel {
+  position: fixed;
+  top: 2.75rem;
+  right: var(--s2);
+  z-index: 5;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s4);
+  width: min(19rem, calc(100vw - var(--s4)));
+  max-height: calc(100vh - 3.5rem);
+  overflow-y: auto;
+  padding: var(--s4);
+  background: var(--raised);
+  border-radius: var(--r-lg);
+  box-shadow: 0 0 0 1px var(--glass-line), 0 18px 40px rgb(0 0 0 / 0.4);
+  transform-origin: top right;
+  animation: pop var(--duration-fast) var(--ease-smooth-out);
+}
+@keyframes pop { from { opacity: 0; scale: 0.97; translate: 0 -4px; } }
+.options-panel .appearance { max-width: none; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+.options-panel button:not(.icon-only) { white-space: normal; text-align: center; }
+
+/* The header follows the width of the window itself, not of the screen. */
+@media (max-width: 26rem) {
+  .floating-brand { display: none; }
+  .floating-head { padding-inline-start: var(--s3); gap: var(--s2); }
+  .floating-head .pill span { overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-height: 24rem) {
+  .heard { display: none; }
+  .floating .wave { display: none; }
+}

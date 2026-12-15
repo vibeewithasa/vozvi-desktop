@@ -14,6 +14,11 @@ edition = "2024"
 name = "vozvi_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Graphics acceleration for Whisper. Off by default: the CPU build needs nothing extra.
+cuda = ["whisper-rs/cuda"]
+vulkan = ["whisper-rs/vulkan"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -21,6 +26,15 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json", "form"] }
+base64 = "0.22"
+jsonwebtoken = { version = "10.3", default-features = false, features = ["rust_crypto"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "macros", "net", "sync", "time"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+whisper-rs = { version = "0.16.0" }
+# The engine's own log tells which backend really loaded the model.
+whisper-rs-sys = "0.15.0"
 # Streaming sample-rate conversion (MIT OR Apache-2.0): FFT resampler with built-in anti-aliasing.
 rubato = "5.1.0"
 
@@ -34,9 +48,15 @@ windows-core = "0.62.2"
 version = "0.62.2"
 features = [
   "Win32_Devices_FunctionDiscovery",
+  "Win32_Graphics_Dwm",
+  "Win32_Security_Cryptography",
+  "Win32_System_Memory",
+  "Win32_System_Registry",
   "Win32_Media_Audio",
   "Win32_System_Com",
+  "Win32_UI_Controls",
   "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
 ]
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -46,3 +66,11 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Dev and test builds: line tables keep backtraces readable, full debug info is what once grew
+# the build folder past 40 GiB. Dependencies carry no debug info at all.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
