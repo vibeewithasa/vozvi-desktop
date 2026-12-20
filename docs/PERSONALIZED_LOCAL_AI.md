@@ -81,7 +81,7 @@ The English playback sample was transcribed as “What is dependency injection?�
 
 The app process was closed and relaunched using the same isolated Windows profile. The saved résumé, vacancy, disabled custom text and credential-presence flag survived. Deleting the saved vacancy left the résumé intact. Restoring custom instructions reset their behavior to the built-in preferences. The floating window had the Windows resizable and topmost attributes, and the text-size control displayed the simple list at its largest size. Both app processes exited with status 0.
 
-[Mock request evidence](../src-tauri/target/personalization-validation/run-odfODX/evidence.json) · [Settings capture](../src-tauri/target/personalization-validation/run-odfODX/settings.png) · [Prompt preview capture](../src-tauri/target/personalization-validation/run-odfODX/prompt-preview.png) · [Floating window capture](../src-tauri/target/personalization-validation/run-odfODX/floating-response.png)
+To collect a fresh local report and screenshots from a compiled Windows executable, run the personalization driver in [Testing](TESTING.md#release-validation-scripts-p-local-10b). Read `evidence.json` in the `src-tauri/target/personalization-validation/run-*/` directory created by that run. The report and captures are generated build artifacts.
 
 ## Capability status
 

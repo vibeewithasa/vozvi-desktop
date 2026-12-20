@@ -89,7 +89,7 @@ The two English questions triggered responses automatically after session opt-in
 
 These measurements cover synthetic playback and a loopback mock. Real calls, other speakers and real provider quality or latency remain unverified.
 
-[Base evidence](../src-tauri/target/local-mvp/windows-base-en-us.json) · [Small evidence](../src-tauri/target/local-mvp/windows-small-en-us.json)
+The recorded run produced `windows-base-en-us.json` and `windows-small-en-us.json` in the local `src-tauri/target/local-mvp/` directory. See [the speech-recognition benchmark](STT_BENCHMARK.md) for the current benchmarking workflow.
 
 ## Capability status
 
